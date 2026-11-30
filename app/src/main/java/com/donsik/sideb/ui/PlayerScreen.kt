@@ -100,6 +100,7 @@ fun PlayerScreenContent(
     hasKey: Boolean,
     modifier: Modifier = Modifier,
     previewArtwork: ImageBitmap? = null,
+    previewSlide: Float? = null,
     onSettings: () -> Unit = {},
     onPlayPause: () -> Unit = {},
     onPrevious: () -> Unit = {},
@@ -197,7 +198,7 @@ fun PlayerScreenContent(
                     artwork = now.artwork,
                     isPlaying = now.isPlaying,
                     progress = now.progress,
-                    slide = slide.value,
+                    slide = previewSlide ?: slide.value,
                     glow = glow,
                     previewArtwork = previewArtwork,
                     modifier = Modifier.width(deckWidth)

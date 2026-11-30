@@ -192,26 +192,33 @@ fun CassetteDeck(
             )
         }
 
-        // 카세트(슬롯 안) — 슬라이드 애니메이션 적용
+        // 카세트(슬롯 안) — 슬롯 밖으로 나가는 부분은 잘려 보입니다
         Box(
             Modifier
                 .align(Alignment.TopStart)
-                .padding(start = w * 0.075f, top = h * 0.195f)
-                .size(width = w * 0.85f, height = h * 0.60f)
-                .graphicsLayer {
-                    translationY = slide * h.toPx() * 0.62f
-                    rotationZ = slide * 4f
-                    alpha = (1f - kotlin.math.abs(slide) * 0.85f).coerceIn(0f, 1f)
-                }
+                .offset(x = w * 0.052f, y = h * 0.165f)
+                .size(width = w * 0.896f, height = h * 0.700f)
+                .clip(RoundedCornerShape(12.dp))
         ) {
-            Cassette(
-                artwork = artwork,
-                angle = angle,
-                progress = progress,
-                isPlaying = isPlaying,
-                previewArtwork = previewArtwork,
-                modifier = Modifier.fillMaxSize()
-            )
+            Box(
+                Modifier
+                    .align(Alignment.Center)
+                    .size(width = w * 0.85f, height = h * 0.60f)
+                    .graphicsLayer {
+                        translationY = -slide * h.toPx() * 0.62f
+                        rotationZ = slide * 3f
+                        alpha = (1f - kotlin.math.abs(slide) * 0.8f).coerceIn(0f, 1f)
+                    }
+            ) {
+                Cassette(
+                    artwork = artwork,
+                    angle = angle,
+                    progress = progress,
+                    isPlaying = isPlaying,
+                    previewArtwork = previewArtwork,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
 
         // 삽입 시 데크 창이 잠깐 빛나는 효과

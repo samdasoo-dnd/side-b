@@ -77,12 +77,15 @@ android {
             isIncludeAndroidResources = true
             all {
                 it.systemProperty("robolectric.graphicsMode", "NATIVE")
-                it.systemProperty("java.io.tmpdir", "/workspace/tmp/rtmp")
-                it.systemProperty("robolectric.offline", "true")
-                it.systemProperty(
-                    "robolectric.dependency.dir",
-                    file("/workspace/work/robolectric-deps").absolutePath
-                )
+                // 오프라인 개발 환경에서는 미리 받아 둔 android-all jar 를 쓰고,
+                // 없으면(CI 등) Robolectric 이 직접 내려받습니다.
+                val roboDeps = file("/workspace/work/robolectric-deps")
+                if (roboDeps.exists()) {
+                    it.systemProperty("robolectric.offline", "true")
+                    it.systemProperty("robolectric.dependency.dir", roboDeps.absolutePath)
+                }
+                val localTmp = file("/workspace/tmp/rtmp")
+                if (localTmp.exists()) it.systemProperty("java.io.tmpdir", localTmp.absolutePath)
             }
         }
     }

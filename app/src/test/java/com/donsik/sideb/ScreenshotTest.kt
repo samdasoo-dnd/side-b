@@ -138,6 +138,43 @@ class ScreenshotTest {
     }
 
     @Test
+    fun tapeSwapAnimation() {
+        // 곡이 바뀔 때 테이프가 빠지고(1) → 아래에서 올라와(−0.62) → 장착(0) 되는 세 장면
+        val art = art()
+        val slideState = androidx.compose.runtime.mutableStateOf(1.0f)
+        rule.setContent {
+            SideBTheme {
+                Box(Modifier.fillMaxSize().background(Palette.BgDeep)) {
+                    PlayerScreenContent(
+                        now = NowPlaying(
+                            videoId = "tapeSwapDemo",
+                            title = "Neon Highway",
+                            artist = "The Midnight Riders",
+                            durationMs = 252_000,
+                            positionMs = 94_000,
+                            isPlaying = true,
+                            index = 2,
+                            queueSize = 12
+                        ),
+                        liked = true,
+                        mode = RecMode.AI,
+                        usage = GeminiUsage(minuteCount = 3, dayCount = 126),
+                        why = "AI DJ · 새벽 드라이브 감성으로 골랐어요",
+                        hasKey = true,
+                        previewArtwork = art,
+                        previewSlide = slideState.value
+                    )
+                }
+            }
+        }
+        capture("anim-eject")
+        slideState.value = -0.62f
+        capture("anim-insert")
+        slideState.value = 0f
+        capture("anim-seated")
+    }
+
+    @Test
     fun homeScreen() {
         val art = art()
         val picks = listOf(
