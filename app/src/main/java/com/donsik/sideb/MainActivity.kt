@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.donsik.sideb.ui.ArtistOnboardingOverlay
 import com.donsik.sideb.ui.HomeScreen
 import com.donsik.sideb.ui.LibraryScreen
 import com.donsik.sideb.ui.MainViewModel
@@ -96,9 +97,14 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun SideBAppRoot(vm: MainViewModel) {
     val tab = vm.tab
+    val favorites by vm.favoriteArtists.collectAsStateWithLifecycle()
 
-    BackHandler(enabled = vm.showSettings || vm.showQueue || vm.showPlaylistPicker || vm.openPlaylist != null) {
+    BackHandler(
+        enabled = vm.showArtistOnboarding || vm.showSettings || vm.showQueue ||
+            vm.showPlaylistPicker || vm.openPlaylist != null
+    ) {
         when {
+            vm.showArtistOnboarding -> vm.dismissArtistOnboarding()
             vm.showSettings -> vm.showSettings = false
             vm.showQueue -> vm.showQueue = false
             vm.showPlaylistPicker -> vm.showPlaylistPicker = false
@@ -172,6 +178,16 @@ private fun SideBAppRoot(vm: MainViewModel) {
 
         vm.toast?.let { message ->
             ToastBar(message) { vm.clearToast() }
+        }
+
+        // 취향 온보딩은 어떤 화면 위에서도 가장 먼저 보입니다.
+        if (vm.showArtistOnboarding) {
+            ArtistOnboardingOverlay(
+                initial = favorites,
+                afterKey = vm.artistOnboardingAfterKey,
+                onSave = { vm.saveFavoriteArtists(it) },
+                onDismiss = { vm.dismissArtistOnboarding() }
+            )
         }
     }
 }
