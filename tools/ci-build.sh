@@ -3,7 +3,7 @@
 #  · Android SDK 준비 → 고정 서명 키 복원 → assembleRelease → APK 검증 → Release 업로드
 set -euo pipefail
 
-APP_VERSION="${APP_VERSION:-1.0.0}"
+APP_VERSION="${APP_VERSION:-1.0.1}"
 APK_NAME="${APK_NAME:-SideB-v${APP_VERSION}.apk}"
 
 echo "== Android SDK =="
