@@ -26,24 +26,30 @@ class YouTubeDataSource(
     override fun open(dataSpec: DataSpec): Long {
         val videoId = dataSpec.uri.lastPathSegment?.takeIf { it.isNotBlank() }
             ?: throw IOException("재생할 곡 ID 가 없습니다")
-        val url = resolve(videoId)
+
+        val firstUrl = resolveUrl(videoId, force = false)
+        try {
+            return openWith(dataSpec, firstUrl)
+        } catch (first: IOException) {
+            // 주소 만료·403 이면 주소를 새로 받아 한 번 더 시도합니다.
+            runCatching { upstream.close() }
+            val secondUrl = runCatching { resolveUrl(videoId, force = true) }.getOrElse { throw first }
+            return openWith(dataSpec, secondUrl)
+        }
+    }
+
+    private fun openWith(dataSpec: DataSpec, url: String): Long {
         val newSpec = dataSpec.buildUpon().setUri(Uri.parse(url)).build()
         resolvedUri = newSpec.uri
         return upstream.open(newSpec)
     }
 
-    private fun resolve(videoId: String): String {
-        return try {
-            runBlocking { youtube.resolveAudio(videoId) }.url
-        } catch (first: Exception) {
-            // 추출 실패 시 한 번 더(캐시 무시) 시도 — 유튜브 응답이 일시적으로 흔들릴 때 구제
-            try {
-                runBlocking { youtube.resolveAudio(videoId, forceRefresh = true) }.url
-            } catch (second: Exception) {
-                throw IOException("유튜브 오디오 주소를 얻지 못했습니다: ${second.message}", second)
-            }
+    private fun resolveUrl(videoId: String, force: Boolean): String =
+        try {
+            runBlocking { youtube.resolveAudio(videoId, forceRefresh = force) }.url
+        } catch (e: Exception) {
+            throw IOException("유튜브 오디오 주소를 얻지 못했습니다: ${e.message}", e)
         }
-    }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
         upstream.read(buffer, offset, length)

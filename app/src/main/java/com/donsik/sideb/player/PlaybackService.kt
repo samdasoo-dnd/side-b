@@ -24,6 +24,8 @@ import com.donsik.sideb.MainActivity
 import com.donsik.sideb.SideBApp
 import com.donsik.sideb.data.PlaylistWithCount
 import com.donsik.sideb.data.TrackEntity
+import com.donsik.sideb.net.ExtractionErrors
+import com.donsik.sideb.net.YouTubeClient
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -100,16 +102,24 @@ class PlaybackService : MediaLibraryService() {
                 scope.launch { runCatching { repo.recordPlay(videoId) } }
             }
 
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                // 소리가 다시 나기 시작하면 지난 실패 안내는 닫습니다.
+                if (isPlaying) PlaybackErrorBus.clear()
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 Log.w(TAG, "재생 오류: ${error.errorCodeName} ${error.message}")
+                val failure = describeFailure(error)
+                PlaybackErrorBus.report(failure)
+
                 val now = System.currentTimeMillis()
                 if (now - lastErrorAtMs < 10_000) errorStreak += 1 else errorStreak = 1
                 lastErrorAtMs = now
 
-                // 연속 실패가 이어지면 큐를 통째로 건너뛰지 않고 멈춥니다
-                // (유튜브 봇 확인·네트워크 장애일 때 12곱이 순삭되는 것을 막음)
-                if (errorStreak >= 3) {
-                    Log.w(TAG, "연속 ${errorStreak}회 실패 — 재생을 멈춥니다")
+                // 네트워크/봇 확인처럼 모든 곡에 걸리는 이유면 다음 곡으로 넘겨 봐야 똑같이 실패합니다.
+                // 그럴 때는 큐를 순삭하지 않고 그 자리에서 멈추고 사유를 보여 줍니다.
+                if (failure.reason.isGlobalFailure() || errorStreak >= 3) {
+                    Log.w(TAG, "재생을 멈춥니다: ${failure.reason}")
                     player.pause()
                     return
                 }
@@ -117,6 +127,8 @@ class PlaybackService : MediaLibraryService() {
                     player.seekToNextMediaItem()
                     player.prepare()
                     player.play()
+                } else {
+                    player.pause()
                 }
             }
         })
@@ -146,6 +158,30 @@ class PlaybackService : MediaLibraryService() {
             .setUpstreamDataSourceFactory(upstream)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
+
+    /** ExoPlayer 오류 사슬에서 우리가 만든 한국어 사유를 찾아 꺼냅니다. */
+    private fun describeFailure(error: PlaybackException): PlaybackFailure {
+        val chain = generateSequence(error as Throwable) { it.cause }.toList()
+        val stream = chain.filterIsInstance<YouTubeClient.StreamException>().firstOrNull()
+        val reason = stream?.message
+            ?: ExtractionErrors.reasonFor(chain.lastOrNull() ?: error)
+        val item = player.currentMediaItem
+        val details = buildList {
+            add(error.errorCodeName.removePrefix("ERROR_CODE_"))
+            stream?.details?.forEach { add(it) }
+        }
+        return PlaybackFailure(
+            title = item?.mediaMetadata?.title?.toString().orEmpty(),
+            videoId = item?.videoIdOrNull().orEmpty(),
+            reason = reason,
+            details = details
+        )
+    }
+
+    /** 모든 곡에 걸리는 사유(네트워크·봇 확인)면 다음 곡으로 넘기지 않습니다. */
+    private fun String.isGlobalFailure(): Boolean =
+        contains("봇 확인") || contains("네트워크") || contains("시간 초과") ||
+            contains("연결") || contains("차단")
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
 

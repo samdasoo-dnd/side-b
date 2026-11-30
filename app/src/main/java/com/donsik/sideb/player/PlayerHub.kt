@@ -66,6 +66,24 @@ class PlayerHub(private val context: Context) {
     private var pending: ListenableFuture<MediaController>? = null
     private var ticker: Job? = null
 
+    /** 마지막 재생 실패 — 서비스의 실패를 받아 화면 상태로 나릅니다. */
+    private var lastFailure: PlaybackFailure? = null
+
+    init {
+        scope.launch {
+            PlaybackErrorBus.failure.collect { failure ->
+                lastFailure = failure
+                val cur = _now.value
+                _now.value = when {
+                    failure == null -> cur.copy(error = null)
+                    failure.videoId.isBlank() || cur.videoId.isBlank() || failure.videoId == cur.videoId ->
+                        cur.copy(error = failure.reason)
+                    else -> cur
+                }
+            }
+        }
+    }
+
     fun connect() {
         if (controller != null || pending != null) return
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
@@ -150,7 +168,8 @@ class PlayerHub(private val context: Context) {
             isBuffering = player.playbackState == Player.STATE_BUFFERING,
             index = player.currentMediaItemIndex.coerceAtLeast(0),
             queueSize = player.mediaItemCount,
-            error = null
+            // 실패 사유는 그 곡에만 붙입니다(다음 곡으로 넘어가면 화면 안내는 PlaybackErrorBus 쪽이 남깁니다).
+            error = lastFailure?.takeIf { it.videoId.isNotBlank() && it.videoId == t.videoId }?.reason
         )
     }
 
@@ -159,6 +178,8 @@ class PlayerHub(private val context: Context) {
     fun playQueue(tracks: List<TrackEntity>, startIndex: Int) {
         val c = controller ?: return
         if (tracks.isEmpty()) return
+        PlaybackErrorBus.clear()
+        lastFailure = null
         val safe = startIndex.coerceIn(0, tracks.lastIndex)
         c.setMediaItems(tracks.map { it.toMediaItem() }, safe, 0L)
         c.prepare()
@@ -176,9 +197,20 @@ class PlayerHub(private val context: Context) {
         if (c.isPlaying) {
             c.pause()
         } else {
-            if (c.playbackState == Player.STATE_IDLE) c.prepare()
+            // 멈춤·오류 상태에서 다시 누르면 그 자리에서 재시도합니다.
+            if (c.playbackState == Player.STATE_IDLE || c.playerError != null) c.prepare()
+            PlaybackErrorBus.clear()
             c.play()
         }
+    }
+
+    /** 실패한 곡을 주소부터 다시 받아 재생합니다. */
+    fun retry() {
+        val c = controller ?: return
+        PlaybackErrorBus.clear()
+        lastFailure = null
+        c.prepare()
+        c.play()
     }
 
     fun next() {
