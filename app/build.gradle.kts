@@ -20,8 +20,8 @@ android {
         applicationId = "com.donsik.sideb"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
         resourceConfigurations += listOf("ko", "en")
     }
 
@@ -61,6 +61,8 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        // NewPipeExtractor 가 java.time 등을 쓰므로 minSdk 24 에서도 돌도록 desugaring
+        isCoreLibraryDesugaringEnabled = true
     }
 
     kotlinOptions {
@@ -123,6 +125,10 @@ dependencies {
     implementation("androidx.media3:media3-common:1.4.1")
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    // 유튜브 오디오 추출 1순위 — 서명(signatureCipher)·n-param 해독과 클라이언트 폴백을 내장
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.1")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
     // 로컬 영구 저장(좋아요·플레이리스트·최근 재생)
