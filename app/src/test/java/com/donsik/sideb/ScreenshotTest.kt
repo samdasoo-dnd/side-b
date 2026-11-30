@@ -21,6 +21,7 @@ import com.donsik.sideb.rec.HomeSection
 import com.donsik.sideb.rec.Pick
 import com.donsik.sideb.rec.RecMode
 import com.donsik.sideb.rec.SimilarArtist
+import com.donsik.sideb.ui.ArtistPickerContent
 import com.donsik.sideb.ui.HomeScreenContent
 import com.donsik.sideb.ui.HomeUiState
 import com.donsik.sideb.ui.Palette
@@ -212,6 +213,34 @@ class ScreenshotTest {
     }
 
     @Test
+    fun artistOnboardingEmpty() {
+        rule.setContent {
+            SideBTheme {
+                Box(Modifier.fillMaxSize().background(Palette.BgDeep)) {
+                    ArtistPickerContent(selected = emptyList(), input = "", afterKey = false)
+                }
+            }
+        }
+        capture("onboarding-empty")
+    }
+
+    @Test
+    fun artistOnboardingSelected() {
+        rule.setContent {
+            SideBTheme {
+                Box(Modifier.fillMaxSize().background(Palette.BgDeep)) {
+                    ArtistPickerContent(
+                        selected = listOf("아이유", "데이식스", "검정치마", "윤하"),
+                        input = "",
+                        afterKey = true
+                    )
+                }
+            }
+        }
+        capture("onboarding-selected")
+    }
+
+    @Test
     fun homeScreen() {
         val art = art()
         val picks = listOf(
@@ -230,6 +259,7 @@ class ScreenshotTest {
             recent = recent,
             mode = RecMode.AI,
             currentVideoId = "f1f1f1f1f1f",
+            favorites = listOf("아이유", "데이식스"),
             daily = SectionUi(section = HomeSection("daily", "최근 들은 음악 기반 추천", "AI DJ · 새벽 감성", picks)),
             taste = SectionUi(section = HomeSection("taste", "이번 주 취향 신곡", "취향은 그대로, 곡은 새로", picks.take(4))),
             newReleases = SectionUi(section = HomeSection("new", "이번 주 신곡", "애플 뮤직 공개 피드 · 5곡", picks.take(3))),
