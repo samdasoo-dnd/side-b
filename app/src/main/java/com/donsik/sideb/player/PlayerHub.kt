@@ -192,6 +192,13 @@ class PlayerHub(private val context: Context) {
         controller?.addMediaItem(track.toMediaItem())
     }
 
+    /** 추천으로 받은 다음 곡들을 큐 맨 뒤에 이어 붙입니다(자동 큐·무한 라디오). */
+    fun addToQueue(tracks: List<TrackEntity>) {
+        val c = controller ?: return
+        if (tracks.isEmpty()) return
+        c.addMediaItems(tracks.map { it.toMediaItem() })
+    }
+
     fun togglePlay() {
         val c = controller ?: return
         if (c.isPlaying) {
