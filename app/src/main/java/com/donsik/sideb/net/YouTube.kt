@@ -190,6 +190,7 @@ class YouTubeClient(
             }
 
             var lastError = "스트림 주소를 찾지 못했습니다"
+            var sawLoginRequired = false
             for (variant in VARIANTS) {
                 var attempts = 0
                 while (attempts < 2) {
@@ -202,15 +203,22 @@ class YouTubeClient(
                         }
                         outcome.loginRequired && attempts == 1 -> {
                             // 봇 확인 응답 → 방문자 토큰을 새로 받아 한 번 더
+                            sawLoginRequired = true
                             refreshVisitor(force = true)
                             lastError = "로그인 확인 요구(토큰 갱신 후 재시도)"
                         }
                         else -> {
+                            if (outcome.loginRequired) sawLoginRequired = true
                             lastError = outcome.error ?: lastError
                             break
                         }
                     }
                 }
+            }
+            if (sawLoginRequired) {
+                throw StreamException(
+                    "유튜브가 이 네트워크에서 봇 확인을 요구했습니다. 잠시 후 다시 시도해 주세요."
+                )
             }
             throw StreamException(lastError)
         }

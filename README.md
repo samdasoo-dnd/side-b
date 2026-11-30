@@ -56,6 +56,21 @@ Artifact 와 Release 에 올립니다.
 3. 설정(톱니) → Gemini API 키 입력(`AQ.…` 또는 `AIza…`) → **키 테스트** 로 확인.
 4. 차량에서는 USB 연결 후 안드로이드 오토 런처의 미디어 앱 목록에서 **Side B** 선택.
 
+## 검증한 것 / 검증하지 못한 것
+
+빌드·서명·매니페스트는 GitHub Actions 로그와 `aapt2`/`apksigner` 로 확인했습니다.
+
+- `assembleRelease` 성공, 고정 키(CN=Side B)로 v2 서명, `com.donsik.sideb.player.PlaybackService`(exported,
+  `foregroundServiceType=mediaPlayback`)와 `com.google.android.gms.car.application` 메타데이터 포함.
+- 유튜브 **검색**(InnerTube WEB) 실제 동작 확인 → `tools/verify_youtube.py`
+- Room 저장소(좋아요·플레이리스트·최근 재생·캐시) → `app/src/test/java/.../MusicRepositoryTest.kt`
+- 화면 렌더링(재생·홈) → `ScreenshotTest.kt` 가 `app/build/screenshots/` 에 PNG 로 저장
+- 애플 뮤직 공개 피드: 2026-11 기준 `new-releases` 경로는 404, `most-played/{n}/songs.json` 만 열립니다.
+  그래서 “이번 주 신곡” 섹션은 신곡 피드 → 인기곡 피드 순으로 자동 폴백합니다.
+- **음원 스트림 추출은 개발 환경(AWS 데이터센터 IP)에서 유튜브 봇 확인에 막혀 직접 확인하지 못했습니다.**
+  (검색은 정상, `player` 는 `LOGIN_REQUIRED` 응답) 폰의 통신사/가정 네트워크에서는 보통 통과합니다.
+  막힐 경우 화면에 “유튜브가 이 네트워크에서 봇 확인을 요구했습니다” 안내가 뜨고 큐를 순삭하지 않도록 3회 연속 실패 시 멈춥니다.
+
 ## 라이선스 / 크레딧
 
 - 폰트: Neo둥근모(OFL 1.1), Press Start 2P(OFL 1.1) — `licenses/FONTS.txt`

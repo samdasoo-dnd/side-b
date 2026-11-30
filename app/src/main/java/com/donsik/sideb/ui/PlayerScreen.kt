@@ -2,10 +2,11 @@ package com.donsik.sideb.ui
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.animate
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -40,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.donsik.sideb.data.GeminiUsage
 import com.donsik.sideb.data.SettingsStore
+import com.donsik.sideb.data.TrackEntity
 import com.donsik.sideb.player.NowPlaying
 import com.donsik.sideb.rec.RecMode
 
@@ -50,7 +54,62 @@ fun PlayerScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
     val mode by vm.recMode.collectAsStateWithLifecycle()
     val usage by vm.usage.collectAsStateWithLifecycle()
     val why by vm.lastWhy.collectAsStateWithLifecycle()
+    val key by vm.geminiKey.collectAsStateWithLifecycle()
 
+    PlayerScreenContent(
+        now = now,
+        liked = liked,
+        mode = mode,
+        usage = usage,
+        why = why,
+        hasKey = key.isNotBlank(),
+        modifier = modifier,
+        onSettings = { vm.showSettings = true },
+        onPlayPause = { vm.togglePlay() },
+        onPrevious = { vm.previous() },
+        onNext = { vm.next() },
+        onSeek = { vm.seekTo(it) },
+        onLike = { vm.toggleLike() },
+        onOpenQueue = { vm.showQueue = true },
+        onRefresh = { vm.refreshHome() },
+        onAddToPlaylist = { current ->
+            if (current.videoId.isNotBlank()) {
+                vm.pendingTrack = TrackEntity(
+                    videoId = current.videoId,
+                    title = current.title,
+                    artist = current.artist,
+                    durationMs = current.durationMs,
+                    thumbnailUrl = current.artwork
+                )
+                vm.showPlaylistPicker = true
+            }
+        }
+    )
+}
+
+/**
+ * 재생 화면 — 상태를 인자로만 받는 순수 컴포저블(미리보기/스크린샷 검증에도 같은 코드를 씁니다).
+ */
+@Composable
+fun PlayerScreenContent(
+    now: NowPlaying,
+    liked: Boolean,
+    mode: RecMode,
+    usage: GeminiUsage,
+    why: String?,
+    hasKey: Boolean,
+    modifier: Modifier = Modifier,
+    previewArtwork: ImageBitmap? = null,
+    onSettings: () -> Unit = {},
+    onPlayPause: () -> Unit = {},
+    onPrevious: () -> Unit = {},
+    onNext: () -> Unit = {},
+    onSeek: (Long) -> Unit = {},
+    onLike: () -> Unit = {},
+    onOpenQueue: () -> Unit = {},
+    onRefresh: () -> Unit = {},
+    onAddToPlaylist: (NowPlaying) -> Unit = {}
+) {
     // 테이프 교체 애니메이션
     val slide = remember { Animatable(0f) }
     var shownId by remember { mutableStateOf("") }
@@ -65,16 +124,11 @@ fun PlayerScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
         }
         shownId = id
         slide.snapTo(-1f)
-        slide.animateTo(
-            0f,
-            spring(dampingRatio = 0.52f, stiffness = 380f)
-        )
+        slide.animateTo(0f, spring(dampingRatio = 0.52f, stiffness = 380f))
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        animate(
-            initialValue = 1f,
-            targetValue = 0f,
-            animationSpec = tween(460)
-        ) { value, _ -> glow = value }
+        animate(initialValue = 1f, targetValue = 0f, animationSpec = tween(460)) { value, _ ->
+            glow = value
+        }
     }
 
     Column(
@@ -85,19 +139,12 @@ fun PlayerScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
     ) {
         Spacer(Modifier.height(6.dp))
 
-        // 워드마크 + 설정
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("SIDE B", style = terminalStyle(13, Palette.Cyan))
-            Text(
-                "  ·  광고 없는 카세트",
-                style = pixelStyle(11, Palette.TextFaint)
-            )
+            Text("  ·  광고 없는 카세트", style = pixelStyle(11, Palette.TextFaint))
             Spacer(Modifier.weight(1f))
             BevelButton(
-                onClick = { vm.showSettings = true },
+                onClick = onSettings,
                 modifier = Modifier.size(34.dp),
                 corner = 6.dp,
                 accent = Palette.TextDim
@@ -108,11 +155,7 @@ fun PlayerScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
 
         Spacer(Modifier.height(10.dp))
 
-        // 추천 모드 배지
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Center
-        ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
             NeonBox(
                 color = if (mode == RecMode.AI) Palette.Cyan else Palette.Purple,
                 corner = 8.dp
@@ -144,10 +187,9 @@ fun PlayerScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
         )
 
         Spacer(Modifier.height(8.dp))
-        GeminiMeters(usage, hasKey = vm.geminiKey.collectAsStateWithLifecycle().value.isNotBlank())
+        GeminiMeters(usage, hasKey = hasKey)
         Spacer(Modifier.height(10.dp))
 
-        // 카세트 데크
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val deckWidth = if (maxWidth > 460.dp) 420.dp else maxWidth
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -157,6 +199,7 @@ fun PlayerScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                     progress = now.progress,
                     slide = slide.value,
                     glow = glow,
+                    previewArtwork = previewArtwork,
                     modifier = Modifier.width(deckWidth)
                 )
             }
@@ -164,7 +207,6 @@ fun PlayerScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
 
         Spacer(Modifier.height(14.dp))
 
-        // 곡 정보
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(
@@ -181,7 +223,7 @@ fun PlayerScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
             }
             Spacer(Modifier.width(8.dp))
             BevelButton(
-                onClick = { if (now.hasTrack) vm.toggleLike() },
+                onClick = { if (now.hasTrack) onLike() },
                 modifier = Modifier.size(46.dp),
                 accent = Palette.Pink,
                 active = liked
@@ -196,7 +238,6 @@ fun PlayerScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
 
         Spacer(Modifier.height(12.dp))
 
-        // 진행 바
         val duration = now.durationMs.coerceAtLeast(1L)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(formatTime(now.positionMs), style = terminalStyle(9, Palette.Cyan))
@@ -209,7 +250,7 @@ fun PlayerScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                         detectTapGestures { offset ->
                             if (!now.hasTrack) return@detectTapGestures
                             val frac = (offset.x / size.width).coerceIn(0f, 1f)
-                            vm.seekTo((duration * frac).toLong())
+                            onSeek((duration * frac).toLong())
                         }
                     },
                 contentAlignment = Alignment.Center
@@ -231,21 +272,20 @@ fun PlayerScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
 
         Spacer(Modifier.height(14.dp))
 
-        // 트랜스포트
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             BevelButton(
-                onClick = { vm.previous() },
+                onClick = onPrevious,
                 modifier = Modifier.weight(1f).height(58.dp),
                 accent = Palette.Purple
             ) {
                 TransportGlyph(TransportIcon.PREV, Palette.Purple, size = 24.dp)
             }
             BevelButton(
-                onClick = { vm.togglePlay() },
+                onClick = onPlayPause,
                 modifier = Modifier.weight(1.35f).height(72.dp),
                 accent = Palette.Cyan,
                 active = now.isPlaying,
@@ -258,14 +298,14 @@ fun PlayerScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                 )
             }
             BevelButton(
-                onClick = { vm.next() },
+                onClick = onNext,
                 modifier = Modifier.weight(1f).height(58.dp),
                 accent = Palette.Purple
             ) {
                 TransportGlyph(TransportIcon.NEXT, Palette.Purple, size = 24.dp)
             }
             BevelButton(
-                onClick = { vm.showQueue = true },
+                onClick = onOpenQueue,
                 modifier = Modifier.weight(1f).height(58.dp),
                 accent = Palette.Cyan
             ) {
@@ -275,10 +315,9 @@ fun PlayerScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
 
         Spacer(Modifier.height(12.dp))
 
-        // 보조 액션
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             BevelButton(
-                onClick = { vm.refreshHome() },
+                onClick = onRefresh,
                 modifier = Modifier.weight(1f).height(42.dp),
                 accent = Palette.Cyan
             ) {
@@ -289,19 +328,7 @@ fun PlayerScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                 }
             }
             BevelButton(
-                onClick = {
-                    val id = now.videoId
-                    if (id.isNotBlank()) {
-                        vm.pendingTrack = com.donsik.sideb.data.TrackEntity(
-                            videoId = id,
-                            title = now.title,
-                            artist = now.artist,
-                            durationMs = now.durationMs,
-                            thumbnailUrl = now.artwork
-                        )
-                        vm.showPlaylistPicker = true
-                    }
-                },
+                onClick = { onAddToPlaylist(now) },
                 modifier = Modifier.weight(1f).height(42.dp),
                 accent = Palette.Purple
             ) {
@@ -326,34 +353,39 @@ fun PlayerScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
 
 @Composable
 private fun TapeProgressStrip(fraction: Float, hasTrack: Boolean) {
-    BoxWithConstraints(Modifier.fillMaxWidth().height(12.dp)) {
+    BoxWithConstraints(Modifier.fillMaxWidth().height(18.dp)) {
         val width = maxWidth
+        val progress = fraction.coerceIn(0f, 1f)
+        // 트랙
         Box(
             Modifier
                 .fillMaxWidth()
                 .height(8.dp)
                 .align(Alignment.Center)
                 .background(Palette.Panel3)
+                .border(1.dp, Palette.BorderDim)
         )
         if (hasTrack) {
             Box(
                 Modifier
-                    .width(width * fraction.coerceIn(0f, 1f))
+                    .width(width * progress)
                     .height(8.dp)
                     .align(Alignment.CenterStart)
-                    .background(Palette.Cyan)
+                    .background(Palette.Cyan.copy(alpha = 0.85f))
             )
             // 놉
             Box(
                 Modifier
-                    .padding(start = (width * fraction.coerceIn(0f, 1f)).coerceAtMost(width - 6.dp))
-                    .width(6.dp)
-                    .height(12.dp)
-                    .align(Alignment.CenterStart)
-                    .background(Palette.Text)
-            )
+                    .offset(x = (width * progress - 5.dp).coerceAtLeast(0.dp))
+                    .size(width = 10.dp, height = 18.dp)
+                    .background(Palette.BgDeep)
+                    .border(1.dp, Palette.Cyan),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(Modifier.size(width = 4.dp, height = 10.dp).background(Palette.Text))
+            }
         }
-        // 눈금 점
+        // 눈금
         Row(
             Modifier.fillMaxWidth().align(Alignment.BottomCenter),
             horizontalArrangement = Arrangement.SpaceBetween
@@ -372,8 +404,8 @@ fun GeminiMeters(usage: GeminiUsage, hasKey: Boolean) {
             Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(Modifier.width(56.dp)) {
-                Text("GEMINI", style = terminalStyle(7, if (hasKey) Palette.Cyan else Palette.TextFaint))
+            Column(Modifier.width(66.dp)) {
+                Text("GEMINI", style = terminalStyle(6, if (hasKey) Palette.Cyan else Palette.TextFaint))
                 Text(
                     if (hasKey) "무료 한도" else "키 없음",
                     style = pixelStyle(9, if (hasKey) Palette.TextFaint else Palette.Amber)

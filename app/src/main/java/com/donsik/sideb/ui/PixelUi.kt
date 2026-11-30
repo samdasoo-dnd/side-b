@@ -29,16 +29,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import kotlin.math.abs
 import kotlin.math.min
 
 // ─────────────────────────── 픽셀 아이콘 ───────────────────────────
@@ -373,57 +371,46 @@ fun TransportGlyph(
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val steps = 7
-        val cell = h / steps
-        val barW = w * 0.18f
-        when (icon) {
-            TransportIcon.PLAY -> {
-                val baseX = w * 0.16f
-                val maxW = w * 0.58f
-                for (i in 0 until steps) {
-                    val t = (i + 1f) / steps
-                    val half = (maxW * (1f - kotlin.math.abs(1f - 2f * t)) / 2f)
-                    val ww = (half * 2f).coerceAtLeast(cell)
-                    val centerX = baseX + maxW / 2f
-                    drawRect(
-                        color,
-                        topLeft = Offset(centerX - ww / 2f, i * cell),
-                        size = Size(ww, cell + 0.4f)
-                    )
-                }
-            }
+        drawTransport(icon, color)
+    }
+}
 
-            TransportIcon.PAUSE -> {
-                val bw = w * 0.18f
-                val gap = w * 0.14f
-                val top = h * 0.1f
-                drawRect(color, Offset(w / 2f - gap / 2f - bw, top), Size(bw, h * 0.8f))
-                drawRect(color, Offset(w / 2f + gap / 2f, top), Size(bw, h * 0.8f))
+private fun DrawScope.drawTransport(icon: TransportIcon, color: Color) {
+    val w = size.width
+    val h = size.height
+    val steps = 8
+    val cell = h / steps
+    when (icon) {
+        TransportIcon.PLAY -> {
+            val left = w * 0.26f
+            val maxW = w * 0.50f
+            for (i in 0 until steps) {
+                val t = (i + 0.5f) / steps
+                val ww = (maxW * (1f - abs(1f - 2f * t))).coerceAtLeast(cell * 0.6f)
+                drawRect(color, Offset(left, i * cell), Size(ww, cell + 0.4f))
             }
+        }
 
-            TransportIcon.NEXT, TransportIcon.PREV -> {
-                val mirror = icon == TransportIcon.PREV
-                val barX = if (mirror) w * 0.02f else w * 0.84f
-                val triLeft = if (mirror) w * 0.24f else w * 0.06f
-                val triW = w * 0.58f
-                for (i in 0 until steps) {
-                    val t = (i + 1f) / steps
-                    val half = (triW * (1f - kotlin.math.abs(1f - 2f * t)) / 2f).coerceAtLeast(cell / 2f)
-                    val centerX = triLeft + triW / 2f
-                    drawRect(
-                        color,
-                        topLeft = Offset(centerX - half, i * cell),
-                        size = Size(half * 2f, cell + 0.4f)
-                    )
-                }
-                drawRect(
-                    color,
-                    topLeft = Offset(barX, h * 0.14f),
-                    size = Size(w * 0.14f, h * 0.72f)
-                )
+        TransportIcon.PAUSE -> {
+            val bw = w * 0.17f
+            val gap = w * 0.12f
+            val top = h * 0.12f
+            drawRect(color, Offset(w / 2f - gap / 2f - bw, top), Size(bw, h * 0.76f))
+            drawRect(color, Offset(w / 2f + gap / 2f, top), Size(bw, h * 0.76f))
+        }
+
+        TransportIcon.NEXT, TransportIcon.PREV -> {
+            val mirror = icon == TransportIcon.PREV
+            val maxW = w * 0.44f
+            val triLeft = if (mirror) w * 0.36f else w * 0.18f
+            for (i in 0 until steps) {
+                val t = (i + 0.5f) / steps
+                val ww = (maxW * (1f - abs(1f - 2f * t))).coerceAtLeast(cell * 0.6f)
+                val x = if (mirror) triLeft + (maxW - ww) else triLeft
+                drawRect(color, Offset(x, i * cell), Size(ww, cell + 0.4f))
             }
+            val barX = if (mirror) w * 0.14f else w * 0.70f
+            drawRect(color, Offset(barX, h * 0.12f), Size(w * 0.12f, h * 0.76f))
         }
     }
 }
@@ -445,10 +432,9 @@ fun PixelPanel(
             .background(fill)
             .border(1.dp, border, shape)
             .drawBehind {
-                val y = 1.5f
                 drawRect(
                     color = Color.White.copy(alpha = 0.05f),
-                    topLeft = Offset(1f, y),
+                    topLeft = Offset(1f, 1.5f),
                     size = Size(size.width - 2f, 1f)
                 )
                 drawRect(
@@ -476,9 +462,7 @@ fun NeonBox(
             .clip(shape)
             .background(fill)
             .border(1.5.dp, color, shape)
-            .drawBehind {
-                drawRect(color.copy(alpha = 0.10f))
-            },
+            .drawBehind { drawRect(color.copy(alpha = 0.10f)) },
         content = content
     )
 }
@@ -574,38 +558,6 @@ fun SegmentGauge(
     }
 }
 
-/** 카세트 테이프 모양의 미니 진행 막대 */
-@Composable
-fun TapeProgress(
-    fraction: Float,
-    modifier: Modifier = Modifier,
-    height: Dp = 10.dp,
-    onColor: Color = Palette.Cyan,
-    trackColor: Color = Palette.Panel3
-) {
-    Box(
-        modifier
-            .fillMaxWidth()
-            .height(height)
-            .background(trackColor)
-    ) {
-        Box(
-            Modifier
-                .fillMaxWidth(fraction.coerceIn(0f, 1f))
-                .fillMaxHeight()
-                .background(Brush.horizontalGradient(listOf(onColor.copy(alpha = 0.65f), onColor)))
-        )
-        // 노브
-        Box(
-            Modifier
-                .fillMaxHeight()
-                .width(4.dp)
-                .graphicsLayer { translationX = 0f },
-            contentAlignment = Alignment.Center
-        ) {}
-    }
-}
-
 @Composable
 fun PixelDivider(color: Color = Palette.BorderDim, modifier: Modifier = Modifier) {
     Box(
@@ -617,12 +569,11 @@ fun PixelDivider(color: Color = Palette.BorderDim, modifier: Modifier = Modifier
 }
 
 @Composable
-fun Screw(size: Dp = 10.dp, modifier: Modifier = Modifier, tint: Color = Palette.Bg) {
+fun Screw(size: Dp = 10.dp, modifier: Modifier = Modifier) {
     Canvas(modifier.size(size)) {
         val r = this.size.minDimension / 2f
         drawCircle(Color(0xFF50506A), radius = r, center = center)
         drawCircle(Color(0xFF1A1A26), radius = r * 0.72f, center = center)
-        // 드라이버 홈(십자)
         drawRect(
             Color(0xFF0D0D15),
             topLeft = Offset(center.x - r * 0.55f, center.y - r * 0.11f),
@@ -633,7 +584,6 @@ fun Screw(size: Dp = 10.dp, modifier: Modifier = Modifier, tint: Color = Palette
             topLeft = Offset(center.x - r * 0.11f, center.y - r * 0.55f),
             size = Size(r * 0.22f, r * 1.1f)
         )
-        drawCircle(tint.copy(alpha = 0.0f), radius = 1f, center = center)
     }
 }
 
@@ -652,23 +602,15 @@ fun Scanlines(modifier: Modifier = Modifier, alpha: Float = 0.07f, step: Float =
 /** 깜빡이는 로딩 점 — 픽셀 로더 */
 @Composable
 fun LoadingDots(color: Color = Palette.Cyan, modifier: Modifier = Modifier) {
-    val dots = 3
+    val tick = remember { System.currentTimeMillis() / 260 }
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        for (i in 0 until dots) {
-            val phase = remember { i }
-            val alpha = 0.25f + 0.75f * ((System.currentTimeMillis() / 220 + phase) % 3 / 2f)
+        for (i in 0 until 3) {
+            val on = ((tick + i) % 3L) == 0L
             Box(
                 Modifier
                     .size(5.dp)
-                    .background(color.copy(alpha = alpha.coerceIn(0.2f, 1f)))
+                    .background(color.copy(alpha = if (on) 1f else 0.28f))
             )
         }
     }
-}
-
-fun TextStyle.withLetterSpacing(value: Float): TextStyle = copy(letterSpacing = value.sp)
-
-@Composable
-fun MonoLabel(text: String, color: Color = Palette.TextFaint, size: Int = 8) {
-    Text(text, style = TextStyle(fontFamily = FontFamily.SansSerif).let { terminalStyle(size, color) })
 }

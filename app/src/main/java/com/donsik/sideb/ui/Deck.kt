@@ -1,17 +1,21 @@
 package com.donsik.sideb.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,6 +33,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -56,6 +61,7 @@ fun CassetteDeck(
     progress: Float,
     slide: Float,
     glow: Float,
+    previewArtwork: ImageBitmap? = null,
     modifier: Modifier = Modifier
 ) {
     var angle by remember { mutableFloatStateOf(0f) }
@@ -169,15 +175,22 @@ fun CassetteDeck(
             drawScrew(Offset(sw * 0.925f, sh * 0.945f), sw * 0.020f)
         }
 
-        // 데크 라벨 텍스트
-        Text(
-            text = "STEREO CASSETTE DECK",
-            style = terminalStyle(7, Color(0xFFA6A6C4)),
-            textAlign = TextAlign.Center,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = h * 0.088f)
-        )
+        // 데크 라벨 텍스트 + 재생 LED
+        Row(
+            Modifier.align(Alignment.TopCenter).padding(top = h * 0.088f),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier
+                    .size(5.dp)
+                    .background(if (isPlaying) Palette.Cyan else Palette.Amber.copy(alpha = 0.5f))
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "STEREO CASSETTE DECK",
+                style = terminalStyle(7, Color(0xFFA6A6C4))
+            )
+        }
 
         // 카세트(슬롯 안) — 슬라이드 애니메이션 적용
         Box(
@@ -196,6 +209,7 @@ fun CassetteDeck(
                 angle = angle,
                 progress = progress,
                 isPlaying = isPlaying,
+                previewArtwork = previewArtwork,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -219,6 +233,7 @@ private fun Cassette(
     angle: Float,
     progress: Float,
     isPlaying: Boolean,
+    previewArtwork: ImageBitmap? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -236,7 +251,17 @@ private fun Cassette(
         )
 
         // 라벨(앨범 아트)
-        if (artwork.isNotBlank()) {
+        if (previewArtwork != null) {
+            Image(
+                bitmap = previewArtwork,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(3.dp)
+                    .clip(RoundedCornerShape(2.dp))
+            )
+        } else if (artwork.isNotBlank()) {
             AsyncImage(
                 model = ImageRequest.Builder(context)
                     .data(artwork)
@@ -388,26 +413,26 @@ private fun DrawScope.drawReel(
     progress: Float,
     left: Boolean
 ) {
-    // 테이프 감긴 양에 따라 허브 주위 살짝 달라 보이게
-    val tapeR = radius * (if (left) (0.82f + 0.18f * (1f - progress)) else (0.82f + 0.18f * progress))
-    drawCircle(Color(0xFF10101A), radius = tapeR + 2f, center = center)
-    drawCircle(Color(0xFF2A2A3A), radius = tapeR, center = center)
-    drawCircle(Color(0xFFC4C4D6), radius = radius * 0.62f, center = center)
-    // 톱니(회전)
-    rotate(angleDeg, pivot = center) {
-        for (k in 0 until 6) {
-            val a = Math.toRadians((k * 60).toDouble())
-            val px = center.x + (radius * 0.42f * cos(a)).toFloat()
-            val py = center.y + (radius * 0.42f * sin(a)).toFloat()
+    // 테이프가 감긴 양에 따라 릴 옆 테이프 두께가 조금씩 달라집니다.
+    val tapeR = radius * (if (left) (0.90f + 0.10f * (1f - progress)) else (0.90f + 0.10f * progress))
+    drawCircle(Color(0xFF0C0C14), radius = tapeR + 3f, center = center)
+    drawCircle(Color(0xFF2B2320), radius = tapeR, center = center)
+    drawCircle(Color(0xFF46321F), radius = tapeR * 0.92f, center = center)
+
+    // 허브(스풀) — 회전
+    drawCircle(Color(0xFF10101A), radius = radius * 0.76f, center = center)
+    drawCircle(Color(0xFFCFCFE2), radius = radius * 0.66f, center = center)
+    for (k in 0 until 6) {
+        rotate(angleDeg + k * 60f, pivot = center) {
             drawRect(
-                color = Color(0xFF2E2E40),
-                topLeft = Offset(px - radius * 0.14f, py - radius * 0.14f),
-                size = Size(radius * 0.28f, radius * 0.28f)
+                color = Color(0xFF23233A),
+                topLeft = Offset(center.x - radius * 0.075f, center.y - radius * 0.63f),
+                size = Size(radius * 0.15f, radius * 0.40f)
             )
         }
     }
-    drawCircle(Color(0xFF07070C), radius = radius * 0.30f, center = center)
-    drawCircle(Color(0xFF3A3A50), radius = radius * 0.30f, center = center, style = Stroke(width = 1.2f))
+    drawCircle(Color(0xFF07070C), radius = radius * 0.24f, center = center)
+    drawCircle(Color(0xFF4A4A62), radius = radius * 0.24f, center = center, style = Stroke(width = 1.2f))
 }
 
 private fun DrawScope.drawScrew(center: Offset, radius: Float) {
@@ -433,7 +458,8 @@ fun MiniTape(
     subtitle: String,
     active: Boolean = false,
     width: Dp = 148.dp,
-    onClick: () -> Unit,
+    previewArtwork: ImageBitmap? = null,
+    onClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -445,7 +471,14 @@ fun MiniTape(
             .border(1.5.dp, if (active) Palette.Cyan else Palette.Border, RoundedCornerShape(6.dp))
             .clickable { onClick() }
     ) {
-        if (artwork.isNotBlank()) {
+        if (previewArtwork != null) {
+            Image(
+                bitmap = previewArtwork,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (artwork.isNotBlank()) {
             AsyncImage(
                 model = ImageRequest.Builder(context).data(artwork).crossfade(false).build(),
                 contentDescription = null,

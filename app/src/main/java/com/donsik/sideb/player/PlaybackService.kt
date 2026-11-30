@@ -52,6 +52,12 @@ class PlaybackService : MediaLibraryService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val searchResults = ConcurrentHashMap<String, List<MediaItem>>()
 
+    @Volatile
+    private var errorStreak = 0
+
+    @Volatile
+    private var lastErrorAtMs = 0L
+
     private val repo get() = SideBApp.instance.repo
     private val settings get() = SideBApp.instance.settings
     private val youtube get() = SideBApp.instance.youtube
@@ -96,7 +102,17 @@ class PlaybackService : MediaLibraryService() {
 
             override fun onPlayerError(error: PlaybackException) {
                 Log.w(TAG, "재생 오류: ${error.errorCodeName} ${error.message}")
-                // 스트림 추출 실패·만료 → 다음 곡으로 자동 진행
+                val now = System.currentTimeMillis()
+                if (now - lastErrorAtMs < 10_000) errorStreak += 1 else errorStreak = 1
+                lastErrorAtMs = now
+
+                // 연속 실패가 이어지면 큐를 통째로 건너뛰지 않고 멈춥니다
+                // (유튜브 봇 확인·네트워크 장애일 때 12곱이 순삭되는 것을 막음)
+                if (errorStreak >= 3) {
+                    Log.w(TAG, "연속 ${errorStreak}회 실패 — 재생을 멈춥니다")
+                    player.pause()
+                    return
+                }
                 if (player.hasNextMediaItem()) {
                     player.seekToNextMediaItem()
                     player.prepare()

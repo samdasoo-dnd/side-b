@@ -5,6 +5,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,27 +26,79 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.donsik.sideb.data.TrackEntity
 import com.donsik.sideb.rec.Mood
+import com.donsik.sideb.rec.Moods
 import com.donsik.sideb.rec.Pick
 import com.donsik.sideb.rec.RecMode
 import com.donsik.sideb.rec.SimilarArtist
+
+data class HomeUiState(
+    val recent: List<TrackEntity> = emptyList(),
+    val mode: RecMode = RecMode.STATS,
+    val currentVideoId: String = "",
+    val daily: SectionUi = SectionUi(),
+    val taste: SectionUi = SectionUi(),
+    val newReleases: SectionUi = SectionUi(),
+    val similarSeed: String? = null,
+    val similar: List<SimilarArtist> = emptyList(),
+    val similarLoading: Boolean = false,
+    val selectedMood: Mood? = null,
+    val mood: SectionUi = SectionUi(),
+    val moods: List<Mood> = Moods.all
+)
 
 @Composable
 fun HomeScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
     val recent by vm.recent.collectAsStateWithLifecycle()
     val mode by vm.recMode.collectAsStateWithLifecycle()
-    val currentId by vm.now.collectAsStateWithLifecycle()
+    val now by vm.now.collectAsStateWithLifecycle()
 
+    HomeScreenContent(
+        state = HomeUiState(
+            recent = recent,
+            mode = mode,
+            currentVideoId = now.videoId,
+            daily = vm.dailyUi,
+            taste = vm.tasteUi,
+            newReleases = vm.newUi,
+            similarSeed = vm.similarSeed,
+            similar = vm.similarArtists,
+            similarLoading = vm.similarLoading,
+            selectedMood = vm.selectedMood,
+            mood = vm.moodUi,
+            moods = vm.moods()
+        ),
+        modifier = modifier,
+        onPlayTracks = { list, index -> vm.playTracks(list, index) },
+        onPlayPicks = { picks, index -> vm.playPicks(picks, index) },
+        onSelectMood = { vm.selectMood(it) },
+        onPlaySimilar = { vm.playSimilarArtist(it, 0) },
+        onOpenSettings = { vm.showSettings = true }
+    )
+}
+
+@Composable
+fun HomeScreenContent(
+    state: HomeUiState,
+    modifier: Modifier = Modifier,
+    previewArtwork: ImageBitmap? = null,
+    onPlayTracks: (List<TrackEntity>, Int) -> Unit = { _, _ -> },
+    onPlayPicks: (List<Pick>, Int) -> Unit = { _, _ -> },
+    onSelectMood: (Mood?) -> Unit = {},
+    onPlaySimilar: (SimilarArtist) -> Unit = {},
+    onOpenSettings: () -> Unit = {}
+) {
     LazyColumn(
         modifier
             .fillMaxSize()
             .padding(horizontal = 14.dp),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 28.dp),
+        contentPadding = PaddingValues(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         item {
@@ -54,76 +107,80 @@ fun HomeScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                     Text("오늘의 사이드 B", style = pixelStyle(22, Palette.Text))
                     Text("최근 취향으로 고른 테이프", style = pixelStyle(12, Palette.TextFaint))
                 }
-                NeonBox(color = if (mode == RecMode.AI) Palette.Cyan else Palette.Purple) {
+                NeonBox(color = if (state.mode == RecMode.AI) Palette.Cyan else Palette.Purple) {
                     Row(
                         Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         PixelIcon(
-                            if (mode == RecMode.AI) PixIcon.SPARKLE else PixIcon.CHART,
-                            if (mode == RecMode.AI) Palette.Cyan else Palette.Purple,
+                            if (state.mode == RecMode.AI) PixIcon.SPARKLE else PixIcon.CHART,
+                            if (state.mode == RecMode.AI) Palette.Cyan else Palette.Purple,
                             size = 11.dp
                         )
                         Spacer(Modifier.width(5.dp))
                         Text(
-                            if (mode == RecMode.AI) "AI DJ" else "통계",
-                            style = pixelStyle(10, if (mode == RecMode.AI) Palette.Cyan else Palette.Purple)
+                            if (state.mode == RecMode.AI) "AI DJ" else "통계",
+                            style = pixelStyle(10, if (state.mode == RecMode.AI) Palette.Cyan else Palette.Purple)
                         )
                     }
+                }
+                Spacer(Modifier.width(8.dp))
+                BevelButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier.size(30.dp),
+                    corner = 6.dp,
+                    accent = Palette.TextDim
+                ) {
+                    PixelIcon(PixIcon.GEAR, Palette.TextDim, size = 14.dp)
                 }
             }
         }
 
-        // 이어 듣기
-        if (recent.isNotEmpty()) {
+        if (state.recent.isNotEmpty()) {
             item {
-                SectionHeader("이어 듣기", "얼마 전 들은 테이프 ${recent.size}개")
+                SectionHeader("이어 듣기", "얼마 전 들은 테이프 ${state.recent.size}개")
                 Spacer(Modifier.height(8.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    itemsIndexed(recent) { index, track ->
+                    itemsIndexed(state.recent) { index, track ->
                         MiniTape(
                             artwork = track.thumbnailUrl,
                             title = track.title,
                             subtitle = track.artist,
-                            active = track.videoId == currentId.videoId,
-                            onClick = { vm.playTracks(recent, index) }
+                            active = track.videoId == state.currentVideoId,
+                            previewArtwork = previewArtwork,
+                            onClick = { onPlayTracks(state.recent, index) }
                         )
                     }
                 }
             }
         }
 
-        // ① 최근 들은 음악 기반 추천
         item {
             SectionHeader(
                 "최근 들은 음악 기반 추천",
-                vm.dailyUi.section?.subtitle?.takeIf { it.isNotBlank() } ?: "AI 큐레이션"
+                state.daily.section?.subtitle?.takeIf { it.isNotBlank() } ?: "AI 큐레이션"
             )
             Spacer(Modifier.height(8.dp))
-            SectionBody(vm.dailyUi, currentId.videoId) { picks, index ->
-                vm.playPicks(picks, index)
-            }
+            SectionBody(state.daily, state.currentVideoId, previewArtwork, onPlayPicks)
         }
 
-        // ② 비슷한 아티스트 찾기
         item {
             SectionHeader(
                 "비슷한 아티스트 찾기",
-                vm.similarSeed?.let { "$it 와(과) 결이 비슷한 아티스트" } ?: "취향 아티스트에서 뻗어 나가기"
+                state.similarSeed?.let { "$it 와(과) 결이 비슷한 아티스트" } ?: "취향 아티스트에서 뻗어 나가기"
             )
             Spacer(Modifier.height(8.dp))
             when {
-                vm.similarLoading -> SectionLoading()
-                vm.similarArtists.isEmpty() -> SectionEmpty("아직 기록이 적어 아티스트를 못 찾았어요")
+                state.similarLoading -> SectionLoading()
+                state.similar.isEmpty() -> SectionEmpty("아직 기록이 적어 아티스트를 못 찾았어요")
                 else -> LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(vm.similarArtists) { artist ->
-                        ArtistTape(artist) { vm.playSimilarArtist(artist, 0) }
+                    items(state.similar) { artist ->
+                        ArtistTape(artist, previewArtwork) { onPlaySimilar(artist) }
                     }
                 }
             }
         }
 
-        // ③ 음악 파고들기
         item {
             SectionHeader("음악 파고들기", "무드·장르로 한 겹 더")
             Spacer(Modifier.height(8.dp))
@@ -133,41 +190,39 @@ fun HomeScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                for (mood in vm.moods()) {
+                for (mood in state.moods) {
                     PixelChip(
                         text = "${mood.emoji} ${mood.label}",
-                        selected = vm.selectedMood?.key == mood.key,
+                        selected = state.selectedMood?.key == mood.key,
                         accent = Palette.Purple,
                         onClick = {
-                            if (vm.selectedMood?.key == mood.key) vm.selectMood(null) else vm.selectMood(mood)
+                            if (state.selectedMood?.key == mood.key) onSelectMood(null) else onSelectMood(mood)
                         }
                     )
                 }
             }
-            if (vm.selectedMood != null) {
+            if (state.selectedMood != null) {
                 Spacer(Modifier.height(10.dp))
-                SectionBody(vm.moodUi, currentId.videoId) { picks, index -> vm.playPicks(picks, index) }
+                SectionBody(state.mood, state.currentVideoId, previewArtwork, onPlayPicks)
             }
         }
 
-        // ④ 이번 주 취향 신곡
         item {
             SectionHeader(
                 "이번 주 취향 신곡",
-                vm.tasteUi.section?.subtitle?.takeIf { it.isNotBlank() } ?: "취향은 그대로, 곡은 새로"
+                state.taste.section?.subtitle?.takeIf { it.isNotBlank() } ?: "취향은 그대로, 곡은 새로"
             )
             Spacer(Modifier.height(8.dp))
-            SectionBody(vm.tasteUi, currentId.videoId) { picks, index -> vm.playPicks(picks, index) }
+            SectionBody(state.taste, state.currentVideoId, previewArtwork, onPlayPicks)
         }
 
-        // ⑤ 이번 주 신곡
         item {
             SectionHeader(
                 "이번 주 신곡",
-                vm.newUi.section?.subtitle?.takeIf { it.isNotBlank() } ?: "애플 뮤직 공개 피드"
+                state.newReleases.section?.subtitle?.takeIf { it.isNotBlank() } ?: "애플 뮤직 공개 피드"
             )
             Spacer(Modifier.height(8.dp))
-            SectionBody(vm.newUi, currentId.videoId) { picks, index -> vm.playPicks(picks, index) }
+            SectionBody(state.newReleases, state.currentVideoId, previewArtwork, onPlayPicks)
         }
 
         item {
@@ -194,6 +249,7 @@ private fun SectionHeader(title: String, subtitle: String) {
 private fun SectionBody(
     ui: SectionUi,
     currentVideoId: String,
+    previewArtwork: ImageBitmap?,
     onPlay: (List<Pick>, Int) -> Unit
 ) {
     when {
@@ -209,6 +265,7 @@ private fun SectionBody(
                         title = pick.track.title,
                         subtitle = pick.track.artist,
                         active = pick.track.videoId == currentVideoId,
+                        previewArtwork = previewArtwork,
                         onClick = { onPlay(picks, index) }
                     )
                 }
@@ -238,14 +295,13 @@ private fun SectionEmpty(message: String) {
 }
 
 @Composable
-private fun ArtistTape(artist: SimilarArtist, onClick: () -> Unit) {
+private fun ArtistTape(artist: SimilarArtist, previewArtwork: ImageBitmap?, onClick: () -> Unit) {
     val lead: Pick? = artist.picks.firstOrNull()
     Column(
         Modifier
             .width(120.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(Palette.Panel)
-            .padding(0.dp)
     ) {
         Box(
             Modifier
@@ -254,7 +310,14 @@ private fun ArtistTape(artist: SimilarArtist, onClick: () -> Unit) {
                 .clip(RoundedCornerShape(8.dp))
                 .background(Palette.Panel2)
         ) {
-            if (lead != null) {
+            if (previewArtwork != null) {
+                androidx.compose.foundation.Image(
+                    bitmap = previewArtwork,
+                    contentDescription = null,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (lead != null) {
                 AsyncImage(
                     model = lead.track.thumbnailUrl,
                     contentDescription = null,

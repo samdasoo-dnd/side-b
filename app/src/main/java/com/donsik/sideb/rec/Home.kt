@@ -59,12 +59,12 @@ class HomeRepository(
     }
 
     suspend fun newReleases(): HomeSection {
-        val releases = apple.newReleases(10)
-        if (releases.isEmpty()) {
+        val feed = apple.weekly(10)
+        if (feed.releases.isEmpty()) {
             return HomeSection("new", "이번 주 신곡", "피드를 불러오지 못했어요")
         }
         val out = LinkedHashMap<String, Pick>()
-        for (release in releases) {
+        for (release in feed.releases) {
             if (out.size >= 10) break
             val query = listOf(release.artist, release.title)
                 .filter { it.isNotBlank() }
@@ -74,7 +74,12 @@ class HomeRepository(
         }
         val picks = out.values.toList()
         persist("home_new", picks)
-        return HomeSection("new", "이번 주 신곡", "애플 뮤직 공개 피드 · ${picks.size}곡", picks)
+        return HomeSection(
+            "new",
+            if (feed.label == "신곡") "이번 주 신곡" else "이번 주 인기곡",
+            "애플 뮤직 공개 피드 · ${picks.size}곡",
+            picks
+        )
     }
 
     suspend fun similars(): Pair<String?, List<SimilarArtist>> {

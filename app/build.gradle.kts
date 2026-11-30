@@ -72,6 +72,21 @@ android {
         buildConfig = true
     }
 
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            all {
+                it.systemProperty("robolectric.graphicsMode", "NATIVE")
+                it.systemProperty("java.io.tmpdir", "/workspace/tmp/rtmp")
+                it.systemProperty("robolectric.offline", "true")
+                it.systemProperty(
+                    "robolectric.dependency.dir",
+                    file("/workspace/work/robolectric-deps").absolutePath
+                )
+            }
+        }
+    }
+
     packaging {
         resources.excludes += setOf(
             "META-INF/*.kotlin_module",
@@ -116,4 +131,12 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.6.0")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-guava:1.8.1")
+
+    // 화면 렌더링 검증(JVM 에서 Compose 를 실제로 그려 PNG 로 저장)
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("androidx.test:core:1.6.1")
+    testImplementation("org.robolectric:robolectric:4.12.2")
+    testImplementation("org.robolectric:nativeruntime:4.12.2")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
