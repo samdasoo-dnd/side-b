@@ -3,6 +3,7 @@ package com.donsik.sideb.data
 import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONArray
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -10,6 +11,7 @@ import java.util.Locale
 /**
  * 앱 설정 + Gemini 사용량 계기판.
  * - API 키, AI DJ 사용 여부, 오프라인 캐시 사용 여부를 SharedPreferences 에 보관합니다.
+ * - 취향 온보딩에서 고른 좋아하는 가수(favoriteArtists)와 온보딩 완료 여부도 함께 보관합니다.
  * - Gemini 무료 키 한도(분당/일일)를 앱에서 세어 재생 화면 상단 게이지에 보여 줍니다.
  */
 class SettingsStore(context: Context) {
@@ -27,6 +29,14 @@ class SettingsStore(context: Context) {
 
     private val _usage = MutableStateFlow(readUsage())
     val usage: StateFlow<GeminiUsage> = _usage
+
+    /** 온보딩·설정에서 고른 좋아하는 가수. 추천 시드로 함께 쓰입니다. */
+    private val _favoriteArtists = MutableStateFlow(readFavoriteArtists())
+    val favoriteArtists: StateFlow<List<String>> = _favoriteArtists
+
+    /** 취향 온보딩을 한 번이라도 마쳤는지(고르기 또는 '나중에 하기'). */
+    private val _artistOnboardingDone = MutableStateFlow(prefs.getBoolean(KEY_ARTIST_ONBOARDED, false))
+    val artistOnboardingDone: StateFlow<Boolean> = _artistOnboardingDone
 
     fun setGeminiKey(raw: String) {
         val cleaned = raw.trim().filterNot { it.isWhitespace() }
@@ -46,6 +56,67 @@ class SettingsStore(context: Context) {
     }
 
     fun hasGeminiKey(): Boolean = _geminiKey.value.length >= 12
+
+    // ── 취향 가수 ──────────────────────────────────────────────
+
+    /** 목록을 정리(공백·중복 제거)해 저장하고 즉시 반영합니다. */
+    fun setFavoriteArtists(artists: List<String>) {
+        val cleaned = normalizeArtists(artists)
+        prefs.edit().putString(KEY_FAVORITE_ARTISTS, toJson(cleaned)).apply()
+        _favoriteArtists.value = cleaned
+    }
+
+    fun addFavoriteArtist(name: String) {
+        val cleaned = normalizeArtists(_favoriteArtists.value + name)
+        if (cleaned == _favoriteArtists.value) return
+        setFavoriteArtists(cleaned)
+    }
+
+    fun removeFavoriteArtist(name: String) {
+        setFavoriteArtists(_favoriteArtists.value.filterNot { it.equals(name.trim(), true) })
+    }
+
+    fun toggleFavoriteArtist(name: String) {
+        if (_favoriteArtists.value.any { it.equals(name.trim(), true) }) {
+            removeFavoriteArtist(name)
+        } else {
+            addFavoriteArtist(name)
+        }
+    }
+
+    fun setArtistOnboardingDone(done: Boolean) {
+        prefs.edit().putBoolean(KEY_ARTIST_ONBOARDED, done).apply()
+        _artistOnboardingDone.value = done
+    }
+
+    /** 첫 진입에 취향 온보딩을 띄워야 하는지. */
+    fun needsArtistOnboarding(): Boolean =
+        !_artistOnboardingDone.value && _favoriteArtists.value.isEmpty()
+
+    private fun readFavoriteArtists(): List<String> {
+        val raw = prefs.getString(KEY_FAVORITE_ARTISTS, "").orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            normalizeArtists((0 until arr.length()).map { arr.optString(it) })
+        }.getOrElse { normalizeArtists(raw.split("\n")) }
+    }
+
+    private fun normalizeArtists(artists: List<String>): List<String> {
+        val out = LinkedHashSet<String>()
+        for (artist in artists) {
+            val trimmed = artist.trim().take(MAX_ARTIST_LENGTH)
+            if (trimmed.isNotEmpty()) out.add(trimmed)
+            if (out.size >= MAX_FAVORITE_ARTISTS) break
+        }
+        return out.toList()
+    }
+
+    private fun toJson(artists: List<String>): String {
+        val arr = JSONArray()
+        artists.forEach { arr.put(it) }
+        return arr.toString()
+    }
 
     /** 요청 1회를 기록하고 최신 사용량을 돌려줍니다. 자정이 지나면 일일 카운트를 리셋합니다. */
     fun recordGeminiCall(): GeminiUsage {
@@ -121,6 +192,8 @@ class SettingsStore(context: Context) {
 
     companion object {
         private const val KEY_GEMINI = "gemini_key"
+        private const val KEY_FAVORITE_ARTISTS = "favorite_artists"
+        private const val KEY_ARTIST_ONBOARDED = "artist_onboarding_done"
         private const val KEY_AI_DJ = "ai_dj_enabled"
         private const val KEY_CACHE = "cache_enabled"
         private const val KEY_MINUTE_BUCKET = "usage_minute_bucket"
@@ -133,6 +206,10 @@ class SettingsStore(context: Context) {
         /** Gemini 무료 등급의 대표적인 한도 — 화면 게이지 기준값입니다. */
         const val FREE_RPM = 15
         const val FREE_RPD = 1500
+
+        /** 취향 가수는 저장 공간과 추천 프롬프트 길이를 위해 넉넉히 20명까지 둡니다. */
+        const val MAX_FAVORITE_ARTISTS = 20
+        const val MAX_ARTIST_LENGTH = 40
     }
 }
 
