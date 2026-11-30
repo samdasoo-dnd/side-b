@@ -45,6 +45,7 @@ import com.donsik.sideb.data.GeminiUsage
 import com.donsik.sideb.data.SettingsStore
 import com.donsik.sideb.data.TrackEntity
 import com.donsik.sideb.player.NowPlaying
+import com.donsik.sideb.player.PlaybackFailure
 import com.donsik.sideb.rec.RecMode
 
 @Composable
@@ -55,6 +56,7 @@ fun PlayerScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
     val usage by vm.usage.collectAsStateWithLifecycle()
     val why by vm.lastWhy.collectAsStateWithLifecycle()
     val key by vm.geminiKey.collectAsStateWithLifecycle()
+    val failure by vm.playbackError.collectAsStateWithLifecycle()
 
     PlayerScreenContent(
         now = now,
@@ -63,6 +65,7 @@ fun PlayerScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
         usage = usage,
         why = why,
         hasKey = key.isNotBlank(),
+        playbackError = failure,
         modifier = modifier,
         onSettings = { vm.showSettings = true },
         onPlayPause = { vm.togglePlay() },
@@ -72,6 +75,8 @@ fun PlayerScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
         onLike = { vm.toggleLike() },
         onOpenQueue = { vm.showQueue = true },
         onRefresh = { vm.refreshHome() },
+        onRetry = { vm.retryPlayback() },
+        onDismissError = { vm.dismissPlaybackError() },
         onAddToPlaylist = { current ->
             if (current.videoId.isNotBlank()) {
                 vm.pendingTrack = TrackEntity(
@@ -101,6 +106,7 @@ fun PlayerScreenContent(
     modifier: Modifier = Modifier,
     previewArtwork: ImageBitmap? = null,
     previewSlide: Float? = null,
+    playbackError: PlaybackFailure? = null,
     onSettings: () -> Unit = {},
     onPlayPause: () -> Unit = {},
     onPrevious: () -> Unit = {},
@@ -109,6 +115,8 @@ fun PlayerScreenContent(
     onLike: () -> Unit = {},
     onOpenQueue: () -> Unit = {},
     onRefresh: () -> Unit = {},
+    onRetry: () -> Unit = {},
+    onDismissError: () -> Unit = {},
     onAddToPlaylist: (NowPlaying) -> Unit = {}
 ) {
     // 테이프 교체 애니메이션
@@ -262,12 +270,14 @@ fun PlayerScreenContent(
             Text(formatTime(now.durationMs), style = terminalStyle(9, Palette.Purple))
         }
 
-        if (now.error != null) {
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "재생 오류 · ${now.error}",
-                style = pixelStyle(11, Palette.Pink),
-                modifier = Modifier.fillMaxWidth()
+        if (playbackError != null || now.error != null) {
+            Spacer(Modifier.height(8.dp))
+            PlaybackErrorPanel(
+                reason = playbackError?.reason ?: now.error.orEmpty(),
+                title = playbackError?.title ?: now.title,
+                details = playbackError?.detailText ?: "",
+                onRetry = onRetry,
+                onDismiss = onDismissError
             )
         }
 
@@ -349,6 +359,72 @@ fun PlayerScreenContent(
             textAlign = TextAlign.Center
         )
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun PlaybackErrorPanel(
+    reason: String,
+    title: String,
+    details: String,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    PixelPanel(
+        Modifier.fillMaxWidth(),
+        fill = Palette.Pink.copy(alpha = 0.12f),
+        border = Palette.Pink,
+        corner = 8.dp
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PixelIcon(PixIcon.CLOSE, Palette.Pink, size = 12.dp)
+                Spacer(Modifier.width(6.dp))
+                Text("재생 실패", style = pixelStyle(13, Palette.Pink))
+                Spacer(Modifier.weight(1f))
+                BevelButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(24.dp),
+                    corner = 4.dp,
+                    accent = Palette.TextDim
+                ) {
+                    PixelIcon(PixIcon.CLOSE, Palette.TextDim, size = 9.dp)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(reason, style = pixelStyle(12, Palette.Text))
+            if (title.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text("· $title", style = pixelStyle(10, Palette.TextFaint), maxLines = 1)
+            }
+            if (details.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(details, style = pixelStyle(9, Palette.TextFaint), maxLines = 3)
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                BevelButton(
+                    onClick = onRetry,
+                    modifier = Modifier.weight(1f).height(32.dp),
+                    accent = Palette.Cyan,
+                    corner = 5.dp
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        PixelIcon(PixIcon.SPARKLE, Palette.Cyan, size = 11.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text("다시 시도", style = pixelStyle(11, Palette.Cyan))
+                    }
+                }
+                BevelButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f).height(32.dp),
+                    accent = Palette.TextDim,
+                    corner = 5.dp
+                ) {
+                    Text("닫기", style = pixelStyle(11, Palette.TextDim))
+                }
+            }
+        }
     }
 }
 

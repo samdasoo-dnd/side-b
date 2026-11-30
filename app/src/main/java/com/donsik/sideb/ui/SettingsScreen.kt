@@ -1,5 +1,7 @@
 package com.donsik.sideb.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,11 +32,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.donsik.sideb.data.SettingsStore
+
+private const val GEMINI_KEY_PAGE = "https://aistudio.google.com/app/apikey"
 
 @Composable
 fun SettingsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
@@ -43,6 +48,7 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
     val aiDj by vm.aiDjEnabled.collectAsStateWithLifecycle()
     val cache by vm.cacheEnabled.collectAsStateWithLifecycle()
     val mode by vm.recMode.collectAsStateWithLifecycle()
+    val context = LocalContext.current
 
     var keyInput by remember { mutableStateOf(savedKey) }
     var reveal by remember { mutableStateOf(false) }
@@ -67,7 +73,7 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
             Spacer(Modifier.width(10.dp))
             Column {
                 Text("설정", style = pixelStyle(20, Palette.Text))
-                Text("Side B 1.0.0 · 무료 구성", style = pixelStyle(11, Palette.TextFaint))
+                Text("Side B 1.0.1 · 무료 구성", style = pixelStyle(11, Palette.TextFaint))
             }
         }
 
@@ -150,6 +156,30 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
             )
         }
 
+        Spacer(Modifier.height(8.dp))
+        BevelButton(
+            onClick = {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(GEMINI_KEY_PAGE))
+                val opened = runCatching { context.startActivity(intent) }.isSuccess
+                if (!opened) vm.showToast("브라우저를 열지 못했어요")
+            },
+            modifier = Modifier.fillMaxWidth().height(38.dp),
+            accent = Palette.Amber,
+            corner = 5.dp
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PixelIcon(PixIcon.SPARKLE, Palette.Amber, size = 13.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("무료 키 발급받기", style = pixelStyle(13, Palette.Amber))
+            }
+        }
+        Spacer(Modifier.height(5.dp))
+        Text(
+            "Google AI Studio가 열립니다. 구글 계정으로 로그인 → 'API 키 만들기' → 나온 키를 복사해 " +
+                "위 칸에 붙여 넣고 저장하세요. 결제 카드 등록은 필요 없습니다.",
+            style = pixelStyle(10, Palette.TextFaint)
+        )
+
         Spacer(Modifier.height(16.dp))
         Text("모델 폴백 사슬", style = pixelStyle(13, Palette.TextDim))
         Spacer(Modifier.height(6.dp))
@@ -180,6 +210,47 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                 "429가 오면 자동으로 통계 추천으로 전환됩니다.",
             style = pixelStyle(10, Palette.TextFaint)
         )
+
+        Spacer(Modifier.height(18.dp))
+        Text("재생 진단", style = pixelStyle(13, Palette.TextDim))
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "소리가 나지 않을 때 무엇이 막히는지 확인합니다. 검색 → 오디오 추출 → 스트림 접속 순서로 확인해요.",
+            style = pixelStyle(10, Palette.TextFaint)
+        )
+        Spacer(Modifier.height(8.dp))
+        BevelButton(
+            onClick = { vm.runDiagnostics() },
+            modifier = Modifier.fillMaxWidth().height(34.dp),
+            accent = Palette.Cyan,
+            corner = 5.dp
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PixelIcon(PixIcon.CHART, Palette.Cyan, size = 12.dp)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (vm.diagnosing) "확인 중…" else "재생 진단 실행",
+                    style = pixelStyle(12, Palette.Cyan)
+                )
+            }
+        }
+        if (vm.diagnosticLines.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            PixelPanel(Modifier.fillMaxWidth(), fill = Palette.Panel2) {
+                Column(Modifier.padding(10.dp)) {
+                    vm.diagnosticLines.forEach { line ->
+                        Text(
+                            line,
+                            style = pixelStyle(
+                                10,
+                                if (line.contains("실패") || line.contains("차단")) Palette.Pink else Palette.Cyan
+                            )
+                        )
+                        Spacer(Modifier.height(3.dp))
+                    }
+                }
+            }
+        }
 
         Spacer(Modifier.height(18.dp))
 
@@ -217,8 +288,9 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                 Text("재생 방식", style = pixelStyle(13, Palette.Purple))
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "유튜브에서 오디오 스트림만 뽑아 재생합니다. 영상·광고 화면은 띄우지 않으며, " +
-                        "주소는 곡을 열 때마다 새로 받습니다. 재생에 실패하면 다음 곡으로 자동으로 넘어갑니다.",
+                    "유튜브에서 오디오 스트림만 뽑아 재생합니다(NewPipeExtractor 로 서명·n-param 해독). " +
+                        "영상·광고 화면은 띄우지 않으며, 주소는 곡을 열 때마다 새로 받아요. " +
+                        "실패하면 그 사유를 재생 화면에 그대로 보여 주고, 다시 시도할 수 있습니다.",
                     style = pixelStyle(11, Palette.TextDim)
                 )
                 Spacer(Modifier.height(8.dp))
@@ -229,7 +301,7 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
 
         Spacer(Modifier.height(10.dp))
         Text(
-            "폰트 Neo둥근모 · Press Start 2P (OFL) / Media3 · OkHttp · Room · Coil",
+            "폰트 Neo둥근모 · Press Start 2P (OFL) / Media3 · OkHttp · Room · Coil · NewPipeExtractor(GPLv3)",
             style = pixelStyle(10, Palette.TextFaint)
         )
         Spacer(Modifier.height(30.dp))

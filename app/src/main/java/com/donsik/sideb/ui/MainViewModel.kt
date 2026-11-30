@@ -12,6 +12,8 @@ import com.donsik.sideb.data.PlaylistWithCount
 import com.donsik.sideb.data.TrackEntity
 import com.donsik.sideb.net.GeminiClient
 import com.donsik.sideb.net.YouTubeClient
+import com.donsik.sideb.player.PlaybackErrorBus
+import com.donsik.sideb.player.PlaybackFailure
 import com.donsik.sideb.player.PlayerHub
 import com.donsik.sideb.rec.HomeSection
 import com.donsik.sideb.rec.Mood
@@ -124,9 +126,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var keyTesting by mutableStateOf(false)
         private set
 
+    // ── 재생 실패 안내 ──
+    val playbackError: StateFlow<PlaybackFailure?> = PlaybackErrorBus.failure
+
+    // ── 재생 진단 ──
+    var diagnosticLines by mutableStateOf<List<String>>(emptyList())
+        private set
+    var diagnosing by mutableStateOf(false)
+        private set
+
     init {
         hub.connect()
         refreshHome()
+        viewModelScope.launch {
+            PlaybackErrorBus.failure.collect { failure ->
+                if (failure != null) showToast("재생 실패 · ${failure.reason}")
+            }
+        }
     }
 
     override fun onCleared() {
@@ -174,6 +190,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun next() = hub.next()
     fun previous() = hub.previous()
     fun seekTo(ms: Long) = hub.seekTo(ms)
+
+    fun retryPlayback() = hub.retry()
+
+    fun dismissPlaybackError() = PlaybackErrorBus.clear()
+
+    /** 폰에서 어디가 막히는지 한 번에 확인하는 진단 (검색 → 추출 → 스트림 접속). */
+    fun runDiagnostics() {
+        if (diagnosing) return
+        diagnosing = true
+        diagnosticLines = emptyList()
+        viewModelScope.launch {
+            val target = now.value.videoId.ifBlank { DIAGNOSTIC_VIDEO_ID }
+            diagnosticLines = runCatching { youtube.diagnose(target) }
+                .getOrElse { listOf("진단 실패 · ${it.message}") }
+            diagnosing = false
+        }
+    }
 
     fun toggleLike() {
         val id = now.value.videoId
@@ -394,4 +427,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun geminiModels(): List<String> = GeminiClient.MODELS
 
     fun moods(): List<Mood> = Moods.all
+
+    companion object {
+        /** 진단용 표본 곡 (아이유 - 밤편지, 공개 영상) */
+        const val DIAGNOSTIC_VIDEO_ID = "EjMTw4xLcBI"
+    }
 }
