@@ -16,20 +16,23 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.max
 
 /**
- * 유튜브 검색 + 오디오 스트림 추출(InnerTube).
+ * 유튜브 검색 + 오디오 스트림 추출.
  *
- * 재생은 웹 플레이어를 띄우지 않고, 유튜브 내부 API(player)에서 순수 오디오 스트림 주소만 받아
+ * 재생은 웹 플레이어를 띄우지 않고, 오디오 스트림 주소만 받아
  * Media3 ExoPlayer 로 재생합니다(광고·영상 UI 없음).
  *
- * 스트림 주소 추출은 클라이언트 폴백 사슬을 씁니다.
- *  1) ANDROID_VR  — 서명 변환(signatureCipher) 없이 바로 재생 가능한 주소를 주는 경우가 많음
- *  2) IOS
- *  3) ANDROID
- * 모두 실패하면 오류를 돌려주고, 재생기는 다음 곡으로 넘어갑니다.
+ * 스트림 주소 추출 순서:
+ *  1) NewPipeExtractor — 서명(signatureCipher)·n-param 해독과 클라이언트 폴백 내장 (1순위)
+ *  2) InnerTube 직접 호출 — ANDROID_VR → IOS → ANDROID
+ * 모두 실패하면 실패 사유를 모아 [StreamException] 으로 던져 화면에 그대로 보여 줍니다.
  */
 class YouTubeClient(
-    private val http: OkHttpClient = defaultClient()
+    private val http: OkHttpClient = defaultClient(),
+    extractor: AudioExtractor? = null
 ) {
+
+    /** 1순위 추출기 — 기본값은 NewPipeExtractor(서명·n-param 해독 내장). 테스트에서는 가짜 구현을 넣습니다. */
+    private val extractor: AudioExtractor = extractor ?: NewPipeBridge(http)
 
     data class YtTrack(
         val videoId: String,
@@ -47,7 +50,12 @@ class YouTubeClient(
         val client: String
     )
 
-    class StreamException(message: String) : Exception(message)
+    class StreamException(
+        message: String,
+        val details: List<String> = emptyList()
+    ) : Exception(message) {
+        val detailText: String get() = details.joinToString(" · ")
+    }
 
     private val resolved = ConcurrentHashMap<String, ResolvedStream>()
     private val visitorMutex = Mutex()
@@ -86,7 +94,7 @@ class YouTubeClient(
             .post(body.toString().toRequestBody(JSON))
             .build()
 
-        runCatching {
+        val primary = runCatching {
             http.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     Log.w(TAG, "search HTTP ${response.code} for $trimmed")
@@ -100,6 +108,12 @@ class YouTubeClient(
             Log.w(TAG, "search failed for $trimmed: ${it.message}")
             emptyList()
         }
+        if (primary.isNotEmpty()) return@withContext primary
+
+        // InnerTube 검색이 막힐 때(봇 확인 등)는 NewPipe 검색으로 한 번 더
+        runCatching { extractor.search(trimmed, limit) }
+            .onFailure { Log.w(TAG, "NewPipe search failed: ${it.message}") }
+            .getOrDefault(emptyList())
     }
 
     private fun parseSearch(root: JSONObject, limit: Int): List<YtTrack> {
@@ -189,6 +203,29 @@ class YouTubeClient(
                 return@withContext cached
             }
 
+            val failures = ArrayList<String>()
+
+            // ── 1순위: NewPipeExtractor ─────────────────────────────
+            runCatching { extractor.extract(videoId) }.fold(
+                onSuccess = { audio ->
+                    val stream = ResolvedStream(
+                        videoId = videoId,
+                        url = audio.url,
+                        expiresAt = System.currentTimeMillis() + 20 * 60_000,
+                        mimeType = audio.mimeType,
+                        client = audio.source
+                    )
+                    resolved[videoId] = stream
+                    Log.i(TAG, "$videoId → ${audio.source} itag=${audio.itag} ${audio.bitrate}kbps")
+                    return@withContext stream
+                },
+                onFailure = {
+                    NewPipeBridge.log(it)
+                    failures.add("추출기: " + ExtractionErrors.reasonFor(it))
+                }
+            )
+
+            // ── 2순위: InnerTube 직접 호출(클라이언트 폴백) ─────────────
             var lastError = "스트림 주소를 찾지 못했습니다"
             var sawLoginRequired = false
             for (variant in VARIANTS) {
@@ -215,13 +252,84 @@ class YouTubeClient(
                     }
                 }
             }
+            if (failures.isNotEmpty()) failures.add("InnerTube: $lastError")
             if (sawLoginRequired) {
                 throw StreamException(
-                    "유튜브가 이 네트워크에서 봇 확인을 요구했습니다. 잠시 후 다시 시도해 주세요."
+                    "유튜브가 이 네트워크에서 봇 확인(로그인)을 요구했습니다. 잠시 후 다시 시도하거나 Wi-Fi/데이터를 바꿔 보세요.",
+                    failures
                 )
             }
-            throw StreamException(lastError)
+            throw StreamException(
+                failures.firstOrNull() ?: lastError,
+                failures
+            )
         }
+
+    // ────────────────────────── 진단 ──────────────────────────
+
+    /**
+     * 폰에서 무엇이 막히는지 한 번에 보여 주는 진단.
+     * ① 검색 ② 추출(NewPipe) ③ 추출(InnerTube) ④ 실제 스트림 주소 접속
+     */
+    suspend fun diagnose(videoId: String): List<String> = withContext(Dispatchers.IO) {
+        val lines = ArrayList<String>()
+
+        val found = runCatching { search("아이유 밤편지", 3) }
+        lines.add(
+            if (found.getOrDefault(emptyList()).isNotEmpty()) "① 검색 · 정상(${found.getOrNull()?.size}건)"
+            else "① 검색 · 실패(${ExtractionErrors.reasonFor(found.exceptionOrNull() ?: Exception("결과 없음"))})"
+        )
+
+        val direct = runCatching { extractor.extract(videoId) }
+        lines.add(
+            direct.fold(
+                onSuccess = { "② 추출(NewPipe) · 정상(${it.source}, ${it.bitrate}kbps)" },
+                onFailure = { "② 추출(NewPipe) · 실패: ${ExtractionErrors.reasonFor(it)}" }
+            )
+        )
+
+        if (direct.isSuccess) {
+            val url = direct.getOrThrow().url
+            val inner = runCatching { resolveFromInnerTubeOnly(videoId) }
+            lines.add(
+                inner.fold(
+                    onSuccess = { "③ 추출(InnerTube) · 정상(${it.client})" },
+                    onFailure = { "③ 추출(InnerTube) · 실패: ${ExtractionErrors.reasonFor(it)}" }
+                )
+            )
+
+            val probe = runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "com.google.android.youtube/19.44.38 (Linux; U; Android 14; ko_KR) gzip")
+                    .header("Range", "bytes=0-65535")
+                    .build()
+                http.newCall(req).execute().use { r -> r.code to (r.body?.bytes()?.size ?: 0) }
+            }
+            lines.add(
+                probe.fold(
+                    onSuccess = { (code, bytes) ->
+                        if (code in 200..299) "④ 스트림 접속 · 정상(HTTP $code, ${bytes / 1024}KB 수신)"
+                        else "④ 스트림 접속 · HTTP $code (재생 차단)"
+                    },
+                    onFailure = { "④ 스트림 접속 · 실패: ${ExtractionErrors.reasonFor(it)}" }
+                )
+            )
+        }
+
+        lines
+    }
+
+    /** 진단용 — NewPipe 를 건너뛰고 InnerTube 클라이언트 사슬만 시도합니다. */
+    private suspend fun resolveFromInnerTubeOnly(videoId: String): ResolvedStream {
+        var lastError = "InnerTube 응답 없음"
+        for (variant in VARIANTS) {
+            val outcome = tryPlayer(videoId, variant)
+            outcome.stream?.let { return it }
+            lastError = outcome.error ?: lastError
+        }
+        throw StreamException(lastError)
+    }
 
     private class PlayerOutcome(
         val stream: ResolvedStream?,
