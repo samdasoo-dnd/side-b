@@ -42,6 +42,7 @@ data class HomeUiState(
     val recent: List<TrackEntity> = emptyList(),
     val mode: RecMode = RecMode.STATS,
     val currentVideoId: String = "",
+    val favorites: List<String> = emptyList(),
     val daily: SectionUi = SectionUi(),
     val taste: SectionUi = SectionUi(),
     val newReleases: SectionUi = SectionUi(),
@@ -58,12 +59,14 @@ fun HomeScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
     val recent by vm.recent.collectAsStateWithLifecycle()
     val mode by vm.recMode.collectAsStateWithLifecycle()
     val now by vm.now.collectAsStateWithLifecycle()
+    val favorites by vm.favoriteArtists.collectAsStateWithLifecycle()
 
     HomeScreenContent(
         state = HomeUiState(
             recent = recent,
             mode = mode,
             currentVideoId = now.videoId,
+            favorites = favorites,
             daily = vm.dailyUi,
             taste = vm.tasteUi,
             newReleases = vm.newUi,
@@ -79,7 +82,8 @@ fun HomeScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
         onPlayPicks = { picks, index -> vm.playPicks(picks, index) },
         onSelectMood = { vm.selectMood(it) },
         onPlaySimilar = { vm.playSimilarArtist(it, 0) },
-        onOpenSettings = { vm.showSettings = true }
+        onOpenSettings = { vm.showSettings = true },
+        onEditTaste = { vm.openArtistEditor() }
     )
 }
 
@@ -92,7 +96,8 @@ fun HomeScreenContent(
     onPlayPicks: (List<Pick>, Int) -> Unit = { _, _ -> },
     onSelectMood: (Mood?) -> Unit = {},
     onPlaySimilar: (SimilarArtist) -> Unit = {},
-    onOpenSettings: () -> Unit = {}
+    onOpenSettings: () -> Unit = {},
+    onEditTaste: () -> Unit = {}
 ) {
     LazyColumn(
         modifier
@@ -133,6 +138,36 @@ fun HomeScreenContent(
                 ) {
                     PixelIcon(PixIcon.GEAR, Palette.TextDim, size = 14.dp)
                 }
+            }
+        }
+
+        item {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Palette.Panel.copy(alpha = 0.7f))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                PixelIcon(PixIcon.NOTE, Palette.Purple, size = 13.dp)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (state.favorites.isEmpty()) {
+                        "좋아하는 가수를 고르면 첫 추천부터 취향에 맞춰요"
+                    } else {
+                        "취향 가수 · ${state.favorites.joinToString(" · ")}"
+                    },
+                    style = pixelStyle(10, Palette.TextDim),
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                PixelChip(
+                    text = if (state.favorites.isEmpty()) "고르기" else "편집",
+                    accent = Palette.Purple,
+                    onClick = onEditTaste
+                )
             }
         }
 

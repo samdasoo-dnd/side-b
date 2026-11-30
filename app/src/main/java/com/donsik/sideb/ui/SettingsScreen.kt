@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +49,7 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
     val aiDj by vm.aiDjEnabled.collectAsStateWithLifecycle()
     val cache by vm.cacheEnabled.collectAsStateWithLifecycle()
     val mode by vm.recMode.collectAsStateWithLifecycle()
+    val favorites by vm.favoriteArtists.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     var keyInput by remember { mutableStateOf(savedKey) }
@@ -73,11 +75,58 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
             Spacer(Modifier.width(10.dp))
             Column {
                 Text("설정", style = pixelStyle(20, Palette.Text))
-                Text("Side B 1.0.1 · 무료 구성", style = pixelStyle(11, Palette.TextFaint))
+                Text("Side B 1.0.2 · 무료 구성", style = pixelStyle(11, Palette.TextFaint))
             }
         }
 
         Spacer(Modifier.height(18.dp))
+
+        // 내 취향 가수
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("내 취향 가수", style = pixelStyle(15, Palette.Purple))
+            Spacer(Modifier.weight(1f))
+            Text(
+                if (favorites.isEmpty()) "아직 없음" else "${favorites.size}명",
+                style = pixelStyle(11, Palette.TextFaint)
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "고른 가수는 AI 추천·통계 추천 모두의 시드가 됩니다. 추천이 내 취향과 다르면 여기서 바꿔 보세요.",
+            style = pixelStyle(10, Palette.TextFaint)
+        )
+        Spacer(Modifier.height(8.dp))
+        PixelPanel(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp)) {
+                if (favorites.isEmpty()) {
+                    Text("좋아하는 가수를 아직 고르지 않았어요", style = pixelStyle(12, Palette.TextDim))
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        favorites.forEach { artist ->
+                            PixelChip(text = artist, selected = true, accent = Palette.Purple)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                BevelButton(
+                    onClick = { vm.openArtistEditor() },
+                    modifier = Modifier.fillMaxWidth().height(36.dp),
+                    accent = Palette.Purple,
+                    corner = 5.dp
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        PixelIcon(PixIcon.NOTE, Palette.Purple, size = 12.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text("내 취향 가수 편집", style = pixelStyle(12, Palette.Purple))
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
 
         // Gemini 키
         Text("Gemini API 키", style = pixelStyle(15, Palette.Cyan))
