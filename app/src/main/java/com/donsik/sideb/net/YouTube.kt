@@ -301,7 +301,7 @@ class YouTubeClient(
             val probe = runCatching {
                 val req = Request.Builder()
                     .url(url)
-                    .header("User-Agent", "com.google.android.youtube/19.44.38 (Linux; U; Android 14; ko_KR) gzip")
+                    .header("User-Agent", ANDROID_UA)
                     .header("Range", "bytes=0-65535")
                     .build()
                 http.newCall(req).execute().use { r -> r.code to (r.body?.bytes()?.size ?: 0) }
@@ -498,9 +498,20 @@ class YouTubeClient(
 
         // ANDROID_VR 1.65.x 가 마지막으로 바로 재생 가능한 주소를 주는 버전대입니다.
         private const val VR_VERSION = "1.65.10"
-        private const val VR_UA =
+        const val VR_UA =
             "com.google.android.apps.youtube.vr.oculus/1.65.10 " +
                 "(Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+        const val ANDROID_UA =
+            "com.google.android.youtube/19.44.38 (Linux; U; Android 14; ko_KR) gzip"
+        const val IOS_UA =
+            "com.google.ios.youtube/20.10.3 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+
+        /** 스트림을 뽑아낸 클라이언트와 같은 계열의 User-Agent — 주소를 받을 때와 재생 요청이 어긋나지 않게. */
+        fun userAgentFor(client: String): String = when {
+            client.startsWith("NewPipe") || client.contains("ANDROID") && !client.contains("VR") -> ANDROID_UA
+            client.contains("IOS") -> IOS_UA
+            else -> VR_UA
+        }
 
         private val VARIANTS = listOf(
             ClientVariant(
@@ -516,12 +527,12 @@ class YouTubeClient(
             ),
             ClientVariant(
                 name = "IOS", version = "20.10.3", nameId = "5",
-                userAgent = "com.google.ios.youtube/20.10.3 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+                userAgent = IOS_UA,
                 extra = mapOf("deviceMake" to "Apple", "deviceModel" to "iPhone16,2", "osName" to "iPhone", "osVersion" to "18.3.2.22D82")
             ),
             ClientVariant(
                 name = "ANDROID", version = "19.44.38", nameId = "3",
-                userAgent = "com.google.android.youtube/19.44.38 (Linux; U; Android 14; ko_KR) gzip",
+                userAgent = ANDROID_UA,
                 extra = mapOf("androidSdkVersion" to 34, "osName" to "Android", "osVersion" to "14")
             )
         )
