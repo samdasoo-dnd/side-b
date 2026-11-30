@@ -21,8 +21,9 @@
 
 | 영역 | 사용 |
 | --- | --- |
-| 음원 | 유튜브 InnerTube `/player` 로 **오디오 스트림만** 추출 → Media3 ExoPlayer 재생 (광고·웹 플레이어 없음) |
-| 스트림 폴백 | `ANDROID_VR` → `IOS` → `ANDROID` 클라이언트 사슬, 실패 시 다음 곡으로 자동 진행 |
+| 음원 | **NewPipeExtractor**(서명·n-param 해독 내장)로 유튜브 **오디오 스트림만** 추출 → Media3 ExoPlayer 재생 (광고·웹 플레이어 없음) |
+| 스트림 폴백 | `NewPipeExtractor` → InnerTube `ANDROID_VR` → `IOS` → `ANDROID` 사슬. 실패하면 사유를 재생 화면에 그대로 표시하고 “다시 시도” 제공 |
+| 재생 진단 | 설정 → **재생 진단**: 검색 → 추출(NewPipe·InnerTube) → 스트림 주소 접속(HTTP 코드)까지 한 번에 확인 |
 | 안드로이드 오토 | `MediaLibraryService` + `MediaLibrarySession` + `res/xml/automotive_app_desc.xml` |
 | 추천 AI | Gemini `gemini-3.5-flash-lite` → `gemini-flash-lite-latest` → `gemini-3.5-flash` 폴백 사슬 |
 | 통계 추천 | 기기 안 재생 기록·좋아요의 아티스트 빈도 기반 (키 없이도 동작) |
@@ -36,7 +37,7 @@
 ./gradlew :app:assembleRelease
 ```
 
-GitHub Actions(`.github/workflows/build-apk.yml`)가 같은 빌드를 돌리고 `SideB-v1.0.0.apk` 를
+GitHub Actions(`.github/workflows/build-apk.yml`)가 같은 빌드를 돌리고 `SideB-v1.0.1.apk` 를
 Artifact 와 Release 에 올립니다.
 
 ### 서명 키
@@ -67,13 +68,17 @@ Artifact 와 Release 에 올립니다.
 - 화면 렌더링(재생·홈) → `ScreenshotTest.kt` 가 `app/build/screenshots/` 에 PNG 로 저장
 - 애플 뮤직 공개 피드: 2026-11 기준 `new-releases` 경로는 404, `most-played/{n}/songs.json` 만 열립니다.
   그래서 “이번 주 신곡” 섹션은 신곡 피드 → 인기곡 피드 순으로 자동 폴백합니다.
-- **음원 스트림 추출은 개발 환경(AWS 데이터센터 IP)에서 유튜브 봇 확인에 막혀 직접 확인하지 못했습니다.**
-  (검색은 정상, `player` 는 `LOGIN_REQUIRED` 응답) 폰의 통신사/가정 네트워크에서는 보통 통과합니다.
-  막힐 경우 화면에 “유튜브가 이 네트워크에서 봇 확인을 요구했습니다” 안내가 뜨고 큐를 순삭하지 않도록 3회 연속 실패 시 멈춥니다.
+- 재생 실패 안내 → `YouTubeResolveTest.kt` (추출기 1순위 사용, 캐시 재사용, 봇 확인·비공개 사유 한국어 변환,
+  NewPipeExtractor 가 Android/Robolectric 환경에서 실제로 로드되는지) + `ScreenshotTest` 의 `player-error` 화면
+- **음원 스트림 추출 자체는 이 개발 환경(AWS 데이터센터 IP)에서 유튜브가 막아 직접 확인하지 못했습니다.**
+  (검색은 정상, `player` 는 `LOGIN_REQUIRED` — NewPipeExtractor 로도 동일) 폰의 통신사/가정 네트워크에서는 통과하는 경우가 많습니다.
+  그래서 폰에서 바로 원인을 볼 수 있도록 ① 실패 사유를 재생 화면 패널·토스트로 표시 ② 설정의 **재생 진단** ③ 봇 확인·네트워크처럼
+  모든 곡에 걸리는 사유면 다음 곡으로 넘기지 않고 그 자리에서 멈추도록 했습니다.
 
 ## 라이선스 / 크레딧
 
 - 폰트: Neo둥근모(OFL 1.1), Press Start 2P(OFL 1.1) — `licenses/FONTS.txt`
-- 라이브러리: AndroidX Media3, OkHttp, Room, Coil, Kotlin Coroutines
+- 라이브러리: AndroidX Media3, OkHttp, Room, Coil, Kotlin Coroutines, **NewPipeExtractor v0.27.1 (GPLv3)**
+  — NewPipeExtractor 는 GPLv3 라이선스입니다. 이 저장소는 소스 전체를 공개하므로 라이선스 조건을 만족합니다.
 
 개인용으로 만든 앱입니다. 유튜브 약관·저작권은 사용자 책임 하에 확인하세요.
