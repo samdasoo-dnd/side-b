@@ -16,6 +16,7 @@ import com.donsik.sideb.data.GeminiUsage
 import com.donsik.sideb.data.TrackEntity
 import com.donsik.sideb.net.YouTubeClient
 import com.donsik.sideb.player.NowPlaying
+import com.donsik.sideb.player.PlaybackFailure
 import com.donsik.sideb.rec.HomeSection
 import com.donsik.sideb.rec.Pick
 import com.donsik.sideb.rec.RecMode
@@ -135,6 +136,42 @@ class ScreenshotTest {
             }
         }
         capture("player-stats")
+    }
+
+    @Test
+    fun playerScreenError() {
+        val art = art()
+        rule.setContent {
+            SideBTheme {
+                Box(Modifier.fillMaxSize().background(Palette.BgDeep)) {
+                    PlayerScreenContent(
+                        now = NowPlaying(
+                            videoId = "EjMTw4xLcBI",
+                            title = "밤편지",
+                            artist = "아이유",
+                            durationMs = 254_000,
+                            positionMs = 0,
+                            isPlaying = false,
+                            index = 0,
+                            queueSize = 5
+                        ),
+                        liked = false,
+                        mode = RecMode.STATS,
+                        usage = GeminiUsage(),
+                        why = null,
+                        hasKey = false,
+                        previewArtwork = art,
+                        playbackError = PlaybackFailure(
+                            title = "밤편지",
+                            videoId = "EjMTw4xLcBI",
+                            reason = "유튜브가 이 네트워크에서 봇 확인(로그인)을 요구했습니다",
+                            details = listOf("IO_BAD_HTTP_STATUS", "추출기: 봇 확인 요구")
+                        )
+                    )
+                }
+            }
+        }
+        capture("player-error")
     }
 
     @Test
