@@ -22,6 +22,16 @@ interface AudioExtractor {
 
     @Throws(Exception::class)
     fun search(query: String, limit: Int): List<YouTubeClient.YtTrack>
+
+    /**
+     * YouTube Music '곡(songs)' 검색 (v1.0.3).
+     *
+     * 아티스트(가수) 이름과 단일 트랙만 돌려주는 경로입니다.
+     * 지원하지 않는 구현(테스트용 가짜 추출기 등)은 null 을 돌려주어
+     * [YouTubeClient] 가 다음 폴백(WEB_REMIX → 일반 검색)으로 넘어가게 합니다.
+     */
+    @Throws(Exception::class)
+    fun searchMusicSongs(query: String, limit: Int): List<YouTubeClient.YtTrack>? = null
 }
 
 /** 추출 실패 원인을 사용자가 읽을 수 있는 한국어 문장으로 바꿉니다. */

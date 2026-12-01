@@ -17,6 +17,7 @@ import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
 
 /**
  * NewPipeExtractor 로 유튜브를 직접 다룹니다.
@@ -86,32 +87,74 @@ class NewPipeBridge(private val http: OkHttpClient) : AudioExtractor {
     /** 라이브러리가 이 기기에서 정상 초기화되는지 확인합니다(네트워크 요청 없음). */
     fun warmUp(): Boolean = runCatching { ensureInit(); true }.getOrDefault(false)
 
+    /** 일반 동영상 검색 — 합본·모음은 [TrackFilters] 가 걸러 냅니다. */
     override fun search(query: String, limit: Int): List<YouTubeClient.YtTrack> {
         val service = ensureInit()
         val extractor = service.getSearchExtractor(query)
         extractor.fetchPage()
-        val items = extractor.initialPage?.items.orEmpty()
-        return items.asSequence()
-            .filterIsInstance<StreamInfoItem>()
-            .mapNotNull { item ->
-                val id = videoIdOf(item.url) ?: return@mapNotNull null
-                val seconds = item.duration
-                if (seconds > 0 && seconds > 90L * 60) return@mapNotNull null
-                val thumb = item.thumbnails
-                    .maxByOrNull { it.height }
-                    ?.url
-                    ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg"
-                YouTubeClient.YtTrack(
-                    videoId = id,
-                    title = item.name.orEmpty(),
-                    artist = item.uploaderName.orEmpty().ifBlank { "YouTube" },
-                    durationMs = if (seconds > 0) seconds * 1000 else 0L,
-                    thumbnailUrl = thumb
-                )
+        return mapItems(extractor.initialPage?.items.orEmpty(), youtubeMusic = false, limit = limit)
+    }
+
+    /**
+     * YouTube Music '곡(songs)' 검색 (v1.0.3).
+     *
+     * `music_songs` 필터를 쓰면 결과가 단일 트랙(공식 음원)이고,
+     * 아티스트 칸에도 유튜버 채널이 아니라 가수 이름이 들어옵니다.
+     */
+    override fun searchMusicSongs(query: String, limit: Int): List<YouTubeClient.YtTrack> {
+        val service = ensureInit()
+        val extractor = service.getSearchExtractor(
+            query,
+            listOf(YoutubeSearchQueryHandlerFactory.MUSIC_SONGS),
+            ""
+        )
+        extractor.fetchPage()
+        return mapItems(extractor.initialPage?.items.orEmpty(), youtubeMusic = true, limit = limit)
+    }
+
+    private fun mapItems(
+        items: List<org.schabi.newpipe.extractor.InfoItem>,
+        youtubeMusic: Boolean,
+        limit: Int
+    ): List<YouTubeClient.YtTrack> = items.asSequence()
+        .filterIsInstance<StreamInfoItem>()
+        .mapNotNull { toTrack(it, youtubeMusic) }
+        .distinctBy { it.videoId }
+        .take(limit)
+        .toList()
+
+    private fun toTrack(item: StreamInfoItem, youtubeMusic: Boolean): YouTubeClient.YtTrack? {
+        val id = videoIdOf(item.url) ?: return null
+        if (id.length != 11) return null
+
+        val rawTitle = item.name.orEmpty()
+        val seconds = item.duration
+        val durationMs = if (seconds > 0) seconds * 1000 else 0L
+
+        var title = TrackFilters.cleanTitle(rawTitle)
+        var artist = TrackFilters.cleanArtist(item.uploaderName.orEmpty())
+        if (!youtubeMusic) {
+            // 일반 검색은 "IU - 밤편지" 처럼 제목 앞에 가수가 붙어 오기도 합니다.
+            TrackFilters.splitArtistFromTitle(rawTitle)?.let { (a, t) ->
+                artist = a
+                title = t
             }
-            .distinctBy { it.videoId }
-            .take(limit)
-            .toList()
+        }
+        if (title.isBlank()) return null
+        if (!TrackFilters.accept(title, durationMs, fromMusic = youtubeMusic)) return null
+
+        val thumb = item.thumbnails
+            .maxByOrNull { it.height }
+            ?.url
+            ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+
+        return YouTubeClient.YtTrack(
+            videoId = id,
+            title = title,
+            artist = artist.ifBlank { "YouTube" },
+            durationMs = durationMs,
+            thumbnailUrl = thumb
+        )
     }
 
     private fun videoIdOf(url: String): String? {

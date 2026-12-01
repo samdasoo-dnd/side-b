@@ -11,7 +11,8 @@
   Gemini 무료 키 한도(429)·오류·키 없음이면 자동으로 **온디바이스 통계 추천**으로 전환됩니다.
 - **탐색 홈** — ① 최근 들은 음악 기반 추천 ② 비슷한 아티스트 찾기 ③ 음악 파고들기(무드/장르)
   ④ 이번 주 취향 신곡 ⑤ 이번 주 신곡(애플 뮤직 공개 피드).
-- **검색** — 유튜브에서 오디오를 검색해 바로 재생·큐 추가.
+- **검색(YouTube Music)** — 유튜브 뮤직 **곡(songs)** 검색으로 가수 이름·단일 곡만 보여 주고 바로 재생·큐 추가.
+  플레이리스트·메들리·모음집(12분 초과·`1시간`, `플레이리스트`, `모음`, `메들리`, `Full Album` 등)은 결과에서 제외합니다.
 - **보관함** — 좋아요, 내 플레이리스트(생성·이름변경·삭제·곡 담기), 최근 재생. 모두 Room DB 에 영구 저장.
 - **안드로이드 오토** — 차량 화면에서 `홈(추천) · 좋아요 · 내 플레이리스트 · 최근 재생` 탐색 트리와 검색을 쓰고,
   핸들·차량 버튼으로 재생/일시정지/다음/이전이 동작합니다.
@@ -37,7 +38,7 @@
 ./gradlew :app:assembleRelease
 ```
 
-GitHub Actions(`.github/workflows/build-apk.yml`)가 같은 빌드를 돌리고 `SideB-v1.0.1.apk` 를
+GitHub Actions(`.github/workflows/build-apk.yml`)가 같은 빌드를 돌리고 `SideB-v1.0.3.apk` 를
 Artifact 와 Release 에 올립니다.
 
 ### 서명 키
@@ -63,7 +64,8 @@ Artifact 와 Release 에 올립니다.
 
 - `assembleRelease` 성공, 고정 키(CN=Side B)로 v2 서명, `com.donsik.sideb.player.PlaybackService`(exported,
   `foregroundServiceType=mediaPlayback`)와 `com.google.android.gms.car.application` 메타데이터 포함.
-- 유튜브 **검색**(InnerTube WEB) 실제 동작 확인 → `tools/verify_youtube.py`
+- 유튜브 뮤직 **곡 검색** 실제 동작 확인(2026-12-01) — `WEB_REMIX` 는 한국어 곡명·가수명(`아이유(IU)`), NewPipe `music_songs` 는 약 0.5~1초에 8~20곡. 아티스트 정제·합본 제외는 `YouTubeMusicSearchTest.kt`
+- 유튜브 **일반 검색**(InnerTube WEB) 확인 → `tools/verify_youtube.py`
 - Room 저장소(좋아요·플레이리스트·최근 재생·캐시) → `app/src/test/java/.../MusicRepositoryTest.kt`
 - 화면 렌더링(재생·홈) → `ScreenshotTest.kt` 가 `app/build/screenshots/` 에 PNG 로 저장
 - 애플 뮤직 공개 피드: 2026-11 기준 `new-releases` 경로는 404, `most-played/{n}/songs.json` 만 열립니다.

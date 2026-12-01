@@ -63,12 +63,209 @@ class YouTubeClient(
     @Volatile
     private var visitorData: String = ""
 
+    /** YouTube Music 곡 검색이 연속으로 실패할 때 잠시 건너뛰기 위한 시각. */
+    @Volatile
+    private var musicSongsCooldownUntil: Long = 0L
+
     // ────────────────────────── 검색 ──────────────────────────
 
+    /**
+     * 검색 (v1.0.3 — 유튜브 뮤직 전환).
+     *
+     * 1순위  YouTube Music InnerTube(WEB_REMIX) — 곡(songs) 필터. 한국어 곡명·가수명
+     * 2순위  YouTube Music '곡(songs)' — NewPipeExtractor (한국어 제목이 영어로 오는 경우가 있어 2순위)
+     * 3순위  일반 유튜브 동영상 검색 — 합본·모음·12분 초과는 [TrackFilters] 가 제거
+     * 4순위  NewPipe 일반 검색
+     */
     suspend fun search(query: String, limit: Int = 15): List<YtTrack> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@withContext emptyList()
 
+        // 1순위 — YouTube Music InnerTube. hl=ko 로 곡명·가수명이 한국어 그대로 옵니다.
+        val remix = searchMusicRemix(trimmed, limit)
+        if (remix.isNotEmpty()) return@withContext remix
+
+        // 2순위 — NewPipe 의 music_songs 검색(같은 '곡' 필터, 파싱은 라이브러리가 담당)
+        val music = searchMusicSongs(trimmed, limit)
+        if (music.isNotEmpty()) return@withContext music
+
+        val general = searchGeneral(trimmed, limit)
+        if (general.isNotEmpty()) return@withContext general
+
+        // 모든 InnerTube 경로가 막힐 때(봇 확인 등)는 NewPipe 일반 검색으로 한 번 더
+        runCatching { extractor.search(trimmed, limit) }
+            .onFailure { Log.w(TAG, "NewPipe search failed: ${it.message}") }
+            .getOrDefault(emptyList())
+            .asSequence()
+            .mapNotNull { normalize(rawOf(it), fromMusic = false) }
+            .distinctBy { it.videoId }
+            .take(limit)
+            .toList()
+    }
+
+    // ── 2순위: YouTube Music '곡' 검색 (NewPipe) ─────────────────
+
+    private fun searchMusicSongs(query: String, limit: Int): List<YtTrack> {
+        if (System.currentTimeMillis() < musicSongsCooldownUntil) return emptyList()
+        val found = runCatching { extractor.searchMusicSongs(query, limit) }.getOrElse {
+            // 한 번 막히면 5분 동안은 건너뛰고 일반 검색으로 넘어갑니다.
+            Log.w(TAG, "music songs search failed: ${it.message}")
+            musicSongsCooldownUntil = System.currentTimeMillis() + MUSIC_COOLDOWN_MS
+            null
+        } ?: return emptyList()
+
+        return found.asSequence()
+            .mapNotNull { normalize(rawOf(it), fromMusic = true) }
+            .distinctBy { it.videoId }
+            .take(limit)
+            .toList()
+    }
+
+    // ── 1순위: YouTube Music InnerTube(WEB_REMIX) 직접 검색 ────────
+
+    private fun searchMusicRemix(query: String, limit: Int): List<YtTrack> {
+        val body = JSONObject().apply {
+            put("context", JSONObject().put("client", JSONObject().apply {
+                put("clientName", "WEB_REMIX")
+                put("clientVersion", WEB_REMIX_VERSION)
+                put("hl", "ko")
+                put("gl", "KR")
+            }))
+            put("query", query)
+            // YouTube Music '곡' 필터
+            put("params", MUSIC_SONGS_PARAMS)
+        }
+
+        val request = Request.Builder()
+            .url("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
+            .header("Content-Type", "application/json")
+            .header("User-Agent", WEB_UA)
+            .header("X-YouTube-Client-Name", WEB_REMIX_CLIENT_ID)
+            .header("X-YouTube-Client-Version", WEB_REMIX_VERSION)
+            .header("Origin", "https://music.youtube.com")
+            .header("Referer", "https://music.youtube.com/")
+            .post(body.toString().toRequestBody(JSON))
+            .build()
+
+        return runCatching {
+            http.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    Log.w(TAG, "music search HTTP ${response.code} for $query")
+                    return@use emptyList()
+                }
+                val text = response.body?.string().orEmpty().trim()
+                if (!text.startsWith("{")) return@use emptyList()
+                parseMusicSearch(JSONObject(text), limit)
+            }
+        }.getOrElse {
+            Log.w(TAG, "music search failed for $query: ${it.message}")
+            emptyList()
+        }
+    }
+
+    private fun parseMusicSearch(root: JSONObject, limit: Int): List<YtTrack> {
+        val rows = ArrayList<RawTrack>()
+        collectMusicRows(root, rows)
+        return rows.asSequence()
+            .mapNotNull { normalize(it, fromMusic = true) }
+            .distinctBy { it.videoId }
+            .take(limit)
+            .toList()
+    }
+
+    private fun collectMusicRows(node: Any?, out: MutableList<RawTrack>) {
+        when (node) {
+            is JSONObject -> {
+                node.optJSONObject("musicResponsiveListItemRenderer")?.let { renderer ->
+                    parseMusicRow(renderer)?.let { out.add(it) }
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val child = node.opt(keys.next())
+                    if (child is JSONObject || child is JSONArray) collectMusicRows(child, out)
+                }
+            }
+            is JSONArray -> for (i in 0 until node.length()) collectMusicRows(node.opt(i), out)
+        }
+    }
+
+    /**
+     * YouTube Music 검색 한 줄 → 곡.
+     *
+     * 곡 제목은 flexColumns[0], "가수 • 앨범 • 3:34" 는 flexColumns[1] 에 들어옵니다.
+     * 영상 ID 는 playlistItemData 또는 썸네일의 재생 버튼(watchEndpoint)에 있습니다.
+     */
+    private fun parseMusicRow(r: JSONObject): RawTrack? {
+        val flex = r.optJSONArray("flexColumns") ?: return null
+        val title = flex.optJSONObject(0)
+            ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+            ?.optJSONObject("text")
+            ?.let { runsText(it) }
+            .orEmpty()
+        if (title.isBlank()) return null
+
+        val subtitle = if (flex.length() > 1) {
+            flex.optJSONObject(1)
+                ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                ?.optJSONObject("text")
+                ?.let { runsText(it) }
+                .orEmpty()
+        } else ""
+
+        val videoId = r.optJSONObject("playlistItemData")?.optString("videoId").orEmpty()
+            .ifBlank { findWatchVideoId(r) }
+        if (videoId.length != 11) return null
+
+        val parts = subtitle.split('•', '·', '|').map { it.trim() }.filter { it.isNotEmpty() }
+        val durationMs = parts.lastOrNull()?.let { parseClock(it) } ?: 0L
+        val artist = parts.firstOrNull().orEmpty()
+
+        val thumb = r.optJSONObject("thumbnail")
+            ?.optJSONObject("musicThumbnailRenderer")
+            ?.optJSONObject("thumbnail")
+            ?.optJSONArray("thumbnails")
+            ?.let { arr -> if (arr.length() > 0) arr.optJSONObject(arr.length() - 1)?.optString("url") else null }
+            .orEmpty()
+
+        return RawTrack(
+            videoId = videoId,
+            title = title,
+            artist = artist,
+            durationMs = durationMs,
+            thumbnailUrl = upscaleMusicThumb(thumb)
+        )
+    }
+
+    private fun findWatchVideoId(node: Any?): String {
+        when (node) {
+            is JSONObject -> {
+                val direct = node.optJSONObject("watchEndpoint")?.optString("videoId").orEmpty()
+                if (direct.length == 11) return direct
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val found = findWatchVideoId(node.opt(keys.next()))
+                    if (found.length == 11) return found
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    val found = findWatchVideoId(node.opt(i))
+                    if (found.length == 11) return found
+                }
+            }
+        }
+        return ""
+    }
+
+    /** 뮤직 앨범아트(정사각형)를 큰 사이즈로. `=w120-h120-l90-rj` → `=w544-h544-l90-rj` */
+    private fun upscaleMusicThumb(url: String): String {
+        if (url.isBlank()) return url
+        return url.replace(Regex("=w\\d+-h\\d+"), "=w544-h544")
+    }
+
+    // ── 3순위: 일반 유튜브 검색 ─────────────────────────────────
+
+    private fun searchGeneral(query: String, limit: Int): List<YtTrack> {
         val body = JSONObject().apply {
             put("context", JSONObject().apply {
                 put("client", JSONObject().apply {
@@ -78,8 +275,8 @@ class YouTubeClient(
                     put("gl", "KR")
                 })
             })
-            put("query", trimmed)
-            // "동영상" 필터 — 재생 가능한 곡만
+            put("query", query)
+            // "동영상" 필터
             put("params", "EgIQAQ%3D%3D")
         }
 
@@ -94,59 +291,52 @@ class YouTubeClient(
             .post(body.toString().toRequestBody(JSON))
             .build()
 
-        val primary = runCatching {
+        return runCatching {
             http.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    Log.w(TAG, "search HTTP ${response.code} for $trimmed")
+                    Log.w(TAG, "search HTTP ${response.code} for $query")
                     return@use emptyList()
                 }
                 val text = response.body?.string().orEmpty()
                 if (text.isBlank()) return@use emptyList()
-                parseSearch(JSONObject(text), limit)
+                parseGeneral(JSONObject(text), limit)
             }
         }.getOrElse {
-            Log.w(TAG, "search failed for $trimmed: ${it.message}")
+            Log.w(TAG, "search failed for $query: ${it.message}")
             emptyList()
         }
-        if (primary.isNotEmpty()) return@withContext primary
-
-        // InnerTube 검색이 막힐 때(봇 확인 등)는 NewPipe 검색으로 한 번 더
-        runCatching { extractor.search(trimmed, limit) }
-            .onFailure { Log.w(TAG, "NewPipe search failed: ${it.message}") }
-            .getOrDefault(emptyList())
     }
 
-    private fun parseSearch(root: JSONObject, limit: Int): List<YtTrack> {
-        val out = ArrayList<YtTrack>()
-        val seen = HashSet<String>()
-        collectVideos(root, out, seen)
-        return out.asSequence()
-            .filter { it.videoId.length == 11 }
-            .filter { it.durationMs == 0L || it.durationMs <= 90L * 60_000 }
+    private fun parseGeneral(root: JSONObject, limit: Int): List<YtTrack> {
+        val rows = ArrayList<RawTrack>()
+        collectVideos(root, rows)
+        return rows.asSequence()
+            .mapNotNull { normalize(it, fromMusic = false) }
+            .distinctBy { it.videoId }
             .take(limit)
             .toList()
     }
 
-    private fun collectVideos(node: Any?, out: MutableList<YtTrack>, seen: MutableSet<String>) {
+    private fun collectVideos(node: Any?, out: MutableList<RawTrack>) {
         when (node) {
             is JSONObject -> {
                 for (key in VIDEO_RENDERER_KEYS) {
                     val renderer = node.optJSONObject(key) ?: continue
-                    parseVideoRenderer(renderer)?.let { if (seen.add(it.videoId)) out.add(it) }
+                    parseVideoRenderer(renderer)?.let { out.add(it) }
                 }
                 val keys = node.keys()
                 while (keys.hasNext()) {
                     val child = node.opt(keys.next())
-                    if (child is JSONObject || child is JSONArray) collectVideos(child, out, seen)
+                    if (child is JSONObject || child is JSONArray) collectVideos(child, out)
                 }
             }
             is JSONArray -> {
-                for (i in 0 until node.length()) collectVideos(node.opt(i), out, seen)
+                for (i in 0 until node.length()) collectVideos(node.opt(i), out)
             }
         }
     }
 
-    private fun parseVideoRenderer(v: JSONObject): YtTrack? {
+    private fun parseVideoRenderer(v: JSONObject): RawTrack? {
         val id = v.optString("videoId")
         if (id.length != 11) return null
 
@@ -157,7 +347,7 @@ class YouTubeClient(
         val artist = v.optJSONObject("ownerText")?.let { runsText(it) }
             ?: v.optJSONObject("longBylineText")?.let { runsText(it) }
             ?: v.optJSONObject("shortBylineText")?.let { runsText(it) }
-            ?: "YouTube"
+            ?: ""
 
         val durationMs = parseLength(v.optJSONObject("lengthText")?.optString("simpleText"))
 
@@ -166,14 +356,49 @@ class YouTubeClient(
             ?.let { arr -> if (arr.length() > 0) arr.optJSONObject(arr.length() - 1)?.optString("url") else null }
             ?: ""
 
-        return YtTrack(
+        return RawTrack(
             videoId = id,
-            title = title.replace(Regex("\\s+"), " ").trim(),
-            artist = artist.replace(Regex("\\s+"), " ").trim(),
+            title = title,
+            artist = artist,
             durationMs = durationMs,
-            thumbnailUrl = thumb.ifBlank { "https://i.ytimg.com/vi/$id/hqdefault.jpg" }
+            thumbnailUrl = thumb
         )
     }
+
+    // ── 공통: 다듬기 ───────────────────────────────────────────
+
+    /** 검색 소스의 생짜 값을 앱이 쓰는 [YtTrack] 으로 다듬습니다. */
+    private fun normalize(raw: RawTrack, fromMusic: Boolean): YtTrack? {
+        if (raw.videoId.length != 11) return null
+
+        var title = TrackFilters.cleanTitle(raw.title)
+        var artist = TrackFilters.cleanArtist(raw.artist)
+        if (!fromMusic) {
+            // 일반 검색의 "IU - 밤편지" → 가수 IU, 곡 밤편지
+            TrackFilters.splitArtistFromTitle(raw.title)?.let { (a, t) ->
+                artist = a
+                title = t
+            }
+        }
+        if (title.isBlank()) return null
+        if (!TrackFilters.accept(title, raw.durationMs, fromMusic)) return null
+
+        return YtTrack(
+            videoId = raw.videoId,
+            title = title,
+            artist = artist.ifBlank { "YouTube" },
+            durationMs = raw.durationMs,
+            thumbnailUrl = raw.thumbnailUrl.ifBlank { "https://i.ytimg.com/vi/${raw.videoId}/hqdefault.jpg" }
+        )
+    }
+
+    private fun rawOf(track: YtTrack) = RawTrack(
+        videoId = track.videoId,
+        title = track.title,
+        artist = track.artist,
+        durationMs = track.durationMs,
+        thumbnailUrl = track.thumbnailUrl
+    )
 
     private fun runsText(obj: JSONObject): String {
         obj.optJSONArray("runs")?.let { runs ->
@@ -184,15 +409,29 @@ class YouTubeClient(
         return obj.optString("simpleText", "")
     }
 
-    private fun parseLength(text: String?): Long {
-        if (text.isNullOrBlank()) return 0L
-        val parts = text.split(":")
+    /** "3:34", "1:02:05" → ms */
+    private fun parseClock(text: String): Long {
+        val t = text.trim()
+        if (t.isEmpty() || !t.contains(":")) return 0L
+        val parts = t.split(":")
+        if (parts.any { p -> p.trim().isEmpty() || p.trim().any { !it.isDigit() } }) return 0L
         return runCatching {
             var ms = 0L
             for (p in parts) ms = ms * 60 + p.trim().toLong()
             ms * 1000
         }.getOrDefault(0L)
     }
+
+    /** "heightText" 처럼 시간이 아닌 글자가 오면 0. */
+    private fun parseLength(text: String?): Long = parseClock(text.orEmpty())
+
+    private data class RawTrack(
+        val videoId: String,
+        val title: String,
+        val artist: String,
+        val durationMs: Long,
+        val thumbnailUrl: String
+    )
 
     // ────────────────────────── 오디오 스트림 추출 ──────────────────────────
 
@@ -492,6 +731,17 @@ class YouTubeClient(
         private val JSON = "application/json; charset=utf-8".toMediaType()
 
         const val WEB_VERSION = "2.20260101.00.00"
+
+        /** YouTube Music 웹 클라이언트 (music.youtube.com) */
+        private const val WEB_REMIX_VERSION = "1.20260101.01.00"
+        private const val WEB_REMIX_CLIENT_ID = "67"
+
+        /** YouTube Music 검색 '곡(songs)' 필터 파라미터 */
+        private const val MUSIC_SONGS_PARAMS = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
+
+        /** 곡 검색이 실패한 뒤 이만큼은 1순위를 건너뜁니다. */
+        private const val MUSIC_COOLDOWN_MS = 5 * 60_000L
+
         private const val WEB_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
                 "Chrome/131.0.0.0 Safari/537.36"

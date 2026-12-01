@@ -229,7 +229,7 @@ class Recommender(
 
         // 통계 폴백: 검색 결과의 채널명(아티스트)에서 골라냅니다.
         val names = LinkedHashSet<String>()
-        for (q in listOf("$artist 비슷한 노래", "$artist 믹스", "$artist playlist")) {
+        for (q in listOf("$artist 비슷한 노래", "$artist 대표곡", "$artist 같은 결")) {
             for (r in find(q, 6)) {
                 val name = r.artist.replace(" - Topic", "").trim()
                 if (name.isBlank()) continue
@@ -445,14 +445,14 @@ data class Mood(
 
 object Moods {
     val all = listOf(
-        Mood("dawn", "🌙", "새벽 감성", listOf("새벽 감성 플레이리스트", "late night playlist")),
+        Mood("dawn", "🌙", "새벽 감성", listOf("새벽 감성 노래", "late night songs")),
         Mood("drive", "🚗", "드라이브", listOf("드라이브 팝송", "city pop drive")),
-        Mood("cafe", "☕", "카페", listOf("카페 재즈 플레이리스트", "cafe jazz bossa nova")),
+        Mood("cafe", "☕", "카페", listOf("카페 재즈", "cafe jazz bossa nova")),
         Mood("workout", "🏃", "운동", listOf("운동할 때 듣는 음악", "workout hip hop")),
-        Mood("rain", "🌧", "비 오는 날", listOf("비 오는 날 노래", "rainy day lofi")),
-        Mood("focus", "🎯", "집중", listOf("공부 집중 lofi", "deep focus instrumental")),
-        Mood("rock", "🎸", "록", listOf("록 명곡 모음", "classic rock hits")),
-        Mood("rnb", "💜", "R&B", listOf("R&B 추천", "k r&b playlist"))
+        Mood("rain", "🌧", "비 오는 날", listOf("비 오는 날 노래", "rainy day songs")),
+        Mood("focus", "🎯", "집중", listOf("공부 집중 음악", "deep focus instrumental")),
+        Mood("rock", "🎸", "록", listOf("록 명곡", "classic rock hits")),
+        Mood("rnb", "💜", "R&B", listOf("R&B 추천", "k r&b"))
     )
 
     fun byKey(key: String): Mood? = all.firstOrNull { it.key == key }
