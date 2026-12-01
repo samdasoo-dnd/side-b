@@ -38,7 +38,7 @@
 ./gradlew :app:assembleRelease
 ```
 
-GitHub Actions(`.github/workflows/build-apk.yml`)가 같은 빌드를 돌리고 `SideB-v1.0.3.apk` 를
+GitHub Actions(`.github/workflows/build-apk.yml`)가 같은 빌드를 돌리고 `SideB-v1.0.4.apk` 를
 Artifact 와 Release 에 올립니다.
 
 ### 서명 키
