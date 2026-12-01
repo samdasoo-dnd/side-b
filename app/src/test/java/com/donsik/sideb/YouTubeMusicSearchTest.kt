@@ -21,13 +21,14 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * v1.0.3 — 유튜브 뮤직 전환·합본 제외 검증.
+ * v1.0.3~v1.0.4 — 유튜브 뮤직 전환·합본 제외·일반 유튜브 차단 검증.
  *
  * 네트워크 없이 실제 응답 형태(YouTube Music `musicResponsiveListItemRenderer`,
  * 일반 검색 `videoRenderer`)를 흉내 내 파싱·정제·필터가 함께 동작하는지 봅니다.
  *  · 아티스트 칸에 유튜버 채널이 아니라 가수 이름이 들어가는지
  *  · 1시간짜리 모음·플레이리스트가 곡 목록에서 빠지는지
  *  · 단일 곡은 그대로 통과하는지
+ *  · (v1.0.4) 유튜브 뮤직이 비어도 일반 유튜브 동영상으로 넘어가지 않는지
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -158,37 +159,65 @@ class YouTubeMusicSearchTest {
         assertEquals("아이유", tracks[0].artist)
     }
 
-    // ────────────────────────── 일반 검색 폴백 ──────────────────────────
+    // ────────────────────────── 일반 유튜브 차단 ──────────────────────────
 
     @Test
-    fun generalSearchFallbackUsesArtistFromTitleAndSkipsCompilations() = runBlocking {
+    fun generalYouTubeSearchIsNeverUsedAsFallback() = runBlocking {
+        val hosts = ArrayList<String>()
         val general = generalBody(
             videoRow("NnRjwEhFU70", "IU - 밤편지 (Official Video)", "1theK (원더케이)", "4:12"),
-            videoRow(
-                "abcdefghijk",
-                "잔나비 - 주저하는 연인들을 위해 (1시간 반복재생)",
-                "잔나비",
-                "1:02:00"
-            ),
             videoRow("vUOXl5bgK7I", "잔나비 - 가을밤에 든 생각", "잔나비", "3:07")
         )
         val client = YouTubeClient(
-            http = cannedClient(
-                mapOf(
-                    "music.youtube.com" to "{}",
-                    "www.youtube.com" to general
-                )
-            ),
+            http = OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    hosts.add(chain.request().url.host)
+                    val body = if (chain.request().url.host == "music.youtube.com") "{}" else general
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("canned")
+                        .body(body.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+                .build(),
             extractor = NoMusicExtractor(musicSongs = emptyList())
         )
 
         val tracks = client.search("잔나비", 10)
 
-        assertEquals("합본은 빠지고 두 곡만 남아야 합니다: $tracks", 2, tracks.size)
-        assertEquals("IU", tracks[0].artist)
-        assertEquals("밤편지", tracks[0].title)
-        assertEquals("잔나비", tracks[1].artist)
-        assertEquals("가을밤에 든 생각", tracks[1].title)
+        assertTrue("유튜브 뮤직이 비면 유튜버 영상을 대신 주면 안 됩니다: $tracks", tracks.isEmpty())
+        assertTrue("유튜브 뮤직만 시도해야 합니다: $hosts", hosts.isNotEmpty() && hosts.all { it == "music.youtube.com" })
+    }
+
+    @Test
+    fun fallsBackToWholeMusicSearchWhenSongFilterIsEmpty() = runBlocking {
+        val songsBody = musicBody(musicRow("NnRjwEhFU70", "밤편지", "아이유(IU) • 밤편지 • 4:14"))
+        val client = YouTubeClient(
+            http = OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    val buffer = okio.Buffer()
+                    chain.request().body?.writeTo(buffer)
+                    val requestText = buffer.readUtf8()
+                    // '곡' 필터(params) 요청이면 빈 결과, 필터 없는 전체 검색이면 곡 한 줄
+                    val body = if (requestText.contains("\"params\"")) """{"contents":{}}""" else songsBody
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("canned")
+                        .body(body.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+                .build(),
+            extractor = NoMusicExtractor(musicSongs = emptyList())
+        )
+
+        val tracks = client.search("밤편지", 5)
+
+        assertEquals("곡 필터가 비면 유튜브 뮤직 전체 검색으로 한 번 더", 1, tracks.size)
+        assertEquals("아이유(IU)", tracks[0].artist)
     }
 
     // ────────────────────────── 정제 규칙 ──────────────────────────

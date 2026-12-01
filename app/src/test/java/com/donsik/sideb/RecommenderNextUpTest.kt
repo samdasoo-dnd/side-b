@@ -112,6 +112,8 @@ class RecommenderNextUpTest {
             searchedQueries.add(query)
             searchResponder(query, limit)
         },
+        // v1.0.4 라디오(RDAMVM)는 이 테스트에서는 비워 두고 검색 폴백 경로를 검증합니다.
+        radioFn = { _, _ -> emptyList() },
         askFn = { prompt, _ ->
             askedPrompts.add(prompt)
             ask?.invoke(prompt, 0) ?: GeminiClient.Reply(false, null, null, "테스트 기본 응답 없음")

@@ -31,7 +31,9 @@ data class NowPlaying(
     val isBuffering: Boolean = false,
     val index: Int = 0,
     val queueSize: Int = 0,
-    val error: String? = null
+    val error: String? = null,
+    /** v1.0.4 — 이 곡이 왜 큐에 들어왔는지 한 줄(추천 이유). */
+    val why: String = ""
 ) {
     val hasTrack: Boolean get() = videoId.isNotBlank()
     val progress: Float
@@ -42,7 +44,8 @@ data class QueueItem(
     val videoId: String,
     val title: String,
     val artist: String,
-    val artwork: String
+    val artwork: String,
+    val why: String = ""
 )
 
 /**
@@ -68,6 +71,13 @@ class PlayerHub(private val context: Context) {
 
     /** 마지막 재생 실패 — 서비스의 실패를 받아 화면 상태로 나릅니다. */
     private var lastFailure: PlaybackFailure? = null
+
+    /**
+     * v1.0.4 — 스킵/완청 신호.
+     * 곡이 바뀌는 순간 직전 곡을 얼마나 들었는지로 판단해 부르는 쪽(MainViewModel)에 알립니다.
+     */
+    var onSkip: ((videoId: String) -> Unit)? = null
+    var onComplete: ((videoId: String) -> Unit)? = null
 
     init {
         scope.launch {
@@ -114,6 +124,12 @@ class PlayerHub(private val context: Context) {
     }
 
     private val listener = object : Player.Listener {
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            recordTasteSignal(mediaItem)
+            syncCurrent(mediaItem)
+        }
+
         override fun onEvents(player: Player, events: Player.Events) {
             sync(player)
         }
@@ -139,13 +155,45 @@ class PlayerHub(private val context: Context) {
         }
     }
 
+    /**
+     * 직전 곡을 30초 안에 넘겼으면 스킵, 곡 길이의 70% 이상 들었으면 완청으로 기록합니다.
+     * 재생 실패로 멈춘 곡은 취향 신호로 세지 않습니다.
+     */
+    private fun recordTasteSignal(next: MediaItem?) {
+        val prev = _now.value
+        if (!prev.hasTrack) return
+        val nextId = next?.toTrackEntity()?.videoId.orEmpty()
+        if (nextId == prev.videoId) return
+        if (prev.error != null) return
+        val duration = prev.durationMs
+        if (duration <= 0) return
+        when {
+            prev.positionMs < SKIP_POSITION_MS -> onSkip?.invoke(prev.videoId)
+            prev.positionMs >= (duration * COMPLETE_RATIO).toLong() -> onComplete?.invoke(prev.videoId)
+        }
+    }
+
+    /** 곡이 바뀔 때 큐·현재 곡 상태를 바로 맞춥니다(다음 tick 을 기다리지 않게). */
+    private fun syncCurrent(item: MediaItem?) {
+        val t = item?.toTrackEntity() ?: return
+        _now.value = _now.value.copy(
+            videoId = t.videoId,
+            title = t.title,
+            artist = t.artist,
+            artwork = t.artwork,
+            positionMs = 0L,
+            why = t.why,
+            error = null
+        )
+    }
+
     private fun sync(player: Player) {
         val item: MediaItem? = player.currentMediaItem
         val queue = ArrayList<QueueItem>()
         for (i in 0 until player.mediaItemCount) {
             val q = player.getMediaItemAt(i)
             val t = q.toTrackEntity()
-            queue.add(QueueItem(t.videoId, t.title, t.artist, t.artwork))
+            queue.add(QueueItem(t.videoId, t.title, t.artist, t.artwork, t.why))
         }
         _queue.value = queue
 
@@ -169,34 +217,38 @@ class PlayerHub(private val context: Context) {
             index = player.currentMediaItemIndex.coerceAtLeast(0),
             queueSize = player.mediaItemCount,
             // 실패 사유는 그 곡에만 붙입니다(다음 곡으로 넘어가면 화면 안내는 PlaybackErrorBus 쪽이 남깁니다).
-            error = lastFailure?.takeIf { it.videoId.isNotBlank() && it.videoId == t.videoId }?.reason
+            error = lastFailure?.takeIf { it.videoId.isNotBlank() && it.videoId == t.videoId }?.reason,
+            why = t.why
         )
     }
 
     // ── 명령 ──
 
-    fun playQueue(tracks: List<TrackEntity>, startIndex: Int) {
+    /**
+     * @param whys 곡별 추천 이유(없으면 빈 목록). 재생 화면의 이유 배지로 보입니다.
+     */
+    fun playQueue(tracks: List<TrackEntity>, startIndex: Int, whys: List<String> = emptyList()) {
         val c = controller ?: return
         if (tracks.isEmpty()) return
         PlaybackErrorBus.clear()
         lastFailure = null
         val safe = startIndex.coerceIn(0, tracks.lastIndex)
-        c.setMediaItems(tracks.map { it.toMediaItem() }, safe, 0L)
+        c.setMediaItems(tracks.mapIndexed { i, t -> t.toMediaItem(whys.getOrElse(i) { "" }) }, safe, 0L)
         c.prepare()
         c.play()
     }
 
-    fun playNow(track: TrackEntity) = playQueue(listOf(track), 0)
+    fun playNow(track: TrackEntity, why: String = "") = playQueue(listOf(track), 0, listOf(why))
 
-    fun addToQueue(track: TrackEntity) {
-        controller?.addMediaItem(track.toMediaItem())
+    fun addToQueue(track: TrackEntity, why: String = "") {
+        controller?.addMediaItem(track.toMediaItem(why))
     }
 
     /** 추천으로 받은 다음 곡들을 큐 맨 뒤에 이어 붙입니다(자동 큐·무한 라디오). */
-    fun addToQueue(tracks: List<TrackEntity>) {
+    fun addToQueue(tracks: List<TrackEntity>, whys: List<String> = emptyList()) {
         val c = controller ?: return
         if (tracks.isEmpty()) return
-        c.addMediaItems(tracks.map { it.toMediaItem() })
+        c.addMediaItems(tracks.mapIndexed { i, t -> t.toMediaItem(whys.getOrElse(i) { "" }) })
     }
 
     fun togglePlay() {
@@ -242,5 +294,11 @@ class PlayerHub(private val context: Context) {
 
     companion object {
         private const val TAG = "SideB/Hub"
+
+        /** 이 시간 안에 다음 곡으로 넘기면 '스킵'으로 봅니다(v1.0.4). */
+        internal const val SKIP_POSITION_MS = 30_000L
+
+        /** 곡 길이의 이 비율 이상 들으면 '완청'으로 봅니다(v1.0.4). */
+        internal const val COMPLETE_RATIO = 0.7f
     }
 }

@@ -38,6 +38,19 @@ class SettingsStore(context: Context) {
     private val _artistOnboardingDone = MutableStateFlow(prefs.getBoolean(KEY_ARTIST_ONBOARDED, false))
     val artistOnboardingDone: StateFlow<Boolean> = _artistOnboardingDone
 
+    /** v1.0.4 — 유튜브 뮤직 100% 전환 기록 정리를 마쳤는지(한 번만 돌립니다). */
+    private val _ytMusicMigrated = MutableStateFlow(prefs.getBoolean(KEY_YT_MUSIC_V104, false))
+    val ytMusicMigrated: StateFlow<Boolean> = _ytMusicMigrated
+
+    /** v1.0.4 기록 정리가 아직 필요합니까. */
+    fun needsYtMusicMigration(): Boolean = !_ytMusicMigrated.value
+
+    /** 기록 정리를 끝냈습니다 — 다음 실행부터는 건너뜁니다. */
+    fun markYtMusicMigrated() {
+        prefs.edit().putBoolean(KEY_YT_MUSIC_V104, true).apply()
+        _ytMusicMigrated.value = true
+    }
+
     fun setGeminiKey(raw: String) {
         val cleaned = raw.trim().filterNot { it.isWhitespace() }
         prefs.edit().putString(KEY_GEMINI, cleaned).apply()
@@ -194,6 +207,8 @@ class SettingsStore(context: Context) {
         private const val KEY_GEMINI = "gemini_key"
         private const val KEY_FAVORITE_ARTISTS = "favorite_artists"
         private const val KEY_ARTIST_ONBOARDED = "artist_onboarding_done"
+        /** v1.0.4 — 유튜브 뮤직 전환 기록 정리 완료 표시 */
+        private const val KEY_YT_MUSIC_V104 = "yt_music_migrated_v104"
         private const val KEY_AI_DJ = "ai_dj_enabled"
         private const val KEY_CACHE = "cache_enabled"
         private const val KEY_MINUTE_BUCKET = "usage_minute_bucket"

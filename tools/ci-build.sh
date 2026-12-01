@@ -3,8 +3,10 @@
 #  · Android SDK 준비 → 고정 서명 키 복원 → assembleRelease → APK 검증 → Release 업로드
 set -euo pipefail
 
-APP_VERSION="${APP_VERSION:-1.0.1}"
-APK_NAME="${APK_NAME:-SideB-v${APP_VERSION}.apk}"
+# 버전은 app/build.gradle.kts 의 versionName 한 곳에서 읽습니다(워크플로 env 는 비상용 기본값).
+GRADLE_VERSION="$(grep -oE 'versionName = "[^"]+"' app/build.gradle.kts | head -1 | sed -E 's/.*"([^"]+)".*/\1/')"
+APP_VERSION="${GRADLE_VERSION:-${APP_VERSION:-1.0.1}}"
+APK_NAME="SideB-v${APP_VERSION}.apk"
 
 echo "== Android SDK =="
 SDKMANAGER="$(command -v sdkmanager || true)"

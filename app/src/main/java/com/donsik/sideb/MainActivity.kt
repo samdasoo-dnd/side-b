@@ -185,6 +185,10 @@ private fun SideBAppRoot(vm: MainViewModel) {
             ArtistOnboardingOverlay(
                 initial = favorites,
                 afterKey = vm.artistOnboardingAfterKey,
+                searchResults = vm.artistResults,
+                searching = vm.artistSearching,
+                searchError = vm.artistSearchError,
+                onSearch = { vm.searchArtistProfiles(it) },
                 onSave = { vm.saveFavoriteArtists(it) },
                 onDismiss = { vm.dismissArtistOnboarding() }
             )

@@ -42,6 +42,15 @@ class YouTubeClient(
         val thumbnailUrl: String
     )
 
+    /** 유튜브 뮤직 아티스트(가수) 한 명 — 취향 온보딩의 프로필 카드용. */
+    data class YtArtist(
+        val browseId: String,
+        val name: String,
+        val thumbnailUrl: String,
+        /** "아티스트" / "월간 시청자 536만명" 같은 짧은 라벨 */
+        val subtitle: String = ""
+    )
+
     data class ResolvedStream(
         val videoId: String,
         val url: String,
@@ -58,6 +67,7 @@ class YouTubeClient(
     }
 
     private val resolved = ConcurrentHashMap<String, ResolvedStream>()
+    private val radioCache = ConcurrentHashMap<String, Pair<Long, List<YtTrack>>>()
     private val visitorMutex = Mutex()
 
     @Volatile
@@ -70,37 +80,307 @@ class YouTubeClient(
     // ────────────────────────── 검색 ──────────────────────────
 
     /**
-     * 검색 (v1.0.3 — 유튜브 뮤직 전환).
+     * 검색 (v1.0.4 — 100% 유튜브 뮤직).
      *
      * 1순위  YouTube Music InnerTube(WEB_REMIX) — 곡(songs) 필터. 한국어 곡명·가수명
      * 2순위  YouTube Music '곡(songs)' — NewPipeExtractor (한국어 제목이 영어로 오는 경우가 있어 2순위)
-     * 3순위  일반 유튜브 동영상 검색 — 합본·모음·12분 초과는 [TrackFilters] 가 제거
-     * 4순위  NewPipe 일반 검색
+     * 3순위  YouTube Music InnerTube — 필터 없이(곡·영상이 섞인) 검색. 그래도 유튜브 뮤직 안에서만 고릅니다.
+     *
+     * 일반 유튜브(www.youtube.com) 동영상 검색은 v1.0.4 에서 **완전히 제거**했습니다.
+     * 유튜버 채널 영상은 검색·추천·큐 어디에도 들어오지 않습니다.
+     * 유튜브 뮤직이 모두 비면 빈 목록을 돌려주고, 화면은 '결과 없음'을 안내합니다.
      */
     suspend fun search(query: String, limit: Int = 15): List<YtTrack> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@withContext emptyList()
 
-        // 1순위 — YouTube Music InnerTube. hl=ko 로 곡명·가수명이 한국어 그대로 옵니다.
-        val remix = searchMusicRemix(trimmed, limit)
-        if (remix.isNotEmpty()) return@withContext remix
+        // 1순위 — YouTube Music InnerTube '곡' 필터. hl=ko 로 곡명·가수명이 한국어 그대로 옵니다.
+        searchMusicRemix(trimmed, limit, MUSIC_SONGS_PARAMS)
+            .takeIf { it.isNotEmpty() }
+            ?.let { return@withContext it }
 
         // 2순위 — NewPipe 의 music_songs 검색(같은 '곡' 필터, 파싱은 라이브러리가 담당)
-        val music = searchMusicSongs(trimmed, limit)
-        if (music.isNotEmpty()) return@withContext music
+        searchMusicSongs(trimmed, limit)
+            .takeIf { it.isNotEmpty() }
+            ?.let { return@withContext it }
 
-        val general = searchGeneral(trimmed, limit)
-        if (general.isNotEmpty()) return@withContext general
+        // 3순위 — 유튜브 뮤직 전체 검색(곡 필터 없음). 유튜브 뮤직 밖으로는 절대 나가지 않습니다.
+        searchMusicRemix(trimmed, limit, params = null)
+    }
 
-        // 모든 InnerTube 경로가 막힐 때(봇 확인 등)는 NewPipe 일반 검색으로 한 번 더
-        runCatching { extractor.search(trimmed, limit) }
-            .onFailure { Log.w(TAG, "NewPipe search failed: ${it.message}") }
-            .getOrDefault(emptyList())
-            .asSequence()
-            .mapNotNull { normalize(rawOf(it), fromMusic = false) }
+    // ────────────────────────── 아티스트(가수) 검색 ──────────────────────────
+
+    /**
+     * v1.0.4 — 유튜브 뮤직 **아티스트(가수)** 검색.
+     *
+     * 취향 온보딩에서 '직접 입력'할 때 곡이 아니라 실제 가수 프로필(사진 + 공식 이름)을 보고 고르게 합니다.
+     * 유튜브 뮤직 검색의 '아티스트' 필터(`MUSIC_ARTISTS_PARAMS`)를 써서,
+     * 결과가 유튜버·커버 채널이 아닌 정식 아티스트 페이지만 나옵니다.
+     */
+    suspend fun searchArtists(query: String, limit: Int = 8): List<YtArtist> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return@withContext emptyList()
+
+        val body = JSONObject().apply {
+            put("context", JSONObject().put("client", JSONObject().apply {
+                put("clientName", "WEB_REMIX")
+                put("clientVersion", WEB_REMIX_VERSION)
+                put("hl", "ko")
+                put("gl", "KR")
+            }))
+            put("query", trimmed)
+            put("params", MUSIC_ARTISTS_PARAMS)
+        }
+
+        val request = Request.Builder()
+            .url("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
+            .header("Content-Type", "application/json")
+            .header("User-Agent", WEB_UA)
+            .header("X-YouTube-Client-Name", WEB_REMIX_CLIENT_ID)
+            .header("X-YouTube-Client-Version", WEB_REMIX_VERSION)
+            .header("Origin", "https://music.youtube.com")
+            .header("Referer", "https://music.youtube.com/")
+            .post(body.toString().toRequestBody(JSON))
+            .build()
+
+        runCatching {
+            http.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    Log.w(TAG, "artist search HTTP ${response.code} for $trimmed")
+                    return@use emptyList()
+                }
+                val text = response.body?.string().orEmpty().trim()
+                if (!text.startsWith("{")) return@use emptyList()
+                parseArtists(JSONObject(text), limit)
+            }
+        }.getOrElse {
+            Log.w(TAG, "artist search failed for $trimmed: ${it.message}")
+            emptyList()
+        }
+    }
+
+    /** 아티스트 검색 응답 → 가수 목록(같은 이름의 다른 채널은 browseId 로 구분합니다). */
+    internal fun parseArtists(root: JSONObject, limit: Int): List<YtArtist> {
+        val rows = ArrayList<JSONObject>()
+        collectMusicRenderers(root, rows)
+        val out = ArrayList<YtArtist>()
+        val seen = HashSet<String>()
+        for (r in rows) {
+            val artist = parseArtistRow(r) ?: continue
+            if (!seen.add(artist.browseId)) continue
+            out.add(artist)
+            if (out.size >= limit) break
+        }
+        return out
+    }
+
+    private fun collectMusicRenderers(node: Any?, out: MutableList<JSONObject>) {
+        when (node) {
+            is JSONObject -> {
+                node.optJSONObject("musicResponsiveListItemRenderer")?.let { out.add(it) }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val child = node.opt(keys.next())
+                    if (child is JSONObject || child is JSONArray) collectMusicRenderers(child, out)
+                }
+            }
+            is JSONArray -> for (i in 0 until node.length()) collectMusicRenderers(node.opt(i), out)
+        }
+    }
+
+    /**
+     * 아티스트 한 줄 → [YtArtist].
+     *  · 이름: flexColumns[0]
+     *  · 라벨: flexColumns[1] ("아티스트 • 월간 시청자 536만명")
+     *  · 프로필 사진: thumbnail.musicThumbnailRenderer (원형)
+     *  · 주소: navigationEndpoint.browseEndpoint.browseId + pageType(MUSIC_PAGE_TYPE_ARTIST)
+     */
+    private fun parseArtistRow(r: JSONObject): YtArtist? {
+        val browse = r.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")
+        val pageType = browse
+            ?.optJSONObject("browseEndpointContextSupportedConfigs")
+            ?.optJSONObject("browseEndpointContextMusicConfig")
+            ?.optString("pageType")
+            .orEmpty()
+        // 아티스트 페이지만 받습니다(곡·앨범·재생목록 행 제외)
+        if (pageType != "MUSIC_PAGE_TYPE_ARTIST") return null
+        val browseId = browse?.optString("browseId").orEmpty()
+        if (browseId.isBlank()) return null
+
+        val flex = r.optJSONArray("flexColumns") ?: return null
+        val name = flex.optJSONObject(0)
+            ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+            ?.optJSONObject("text")
+            ?.let { runsText(it) }
+            .orEmpty()
+            .trim()
+        if (name.isBlank()) return null
+
+        val rawSubtitle = if (flex.length() > 1) {
+            flex.optJSONObject(1)
+                ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                ?.optJSONObject("text")
+                ?.let { runsText(it) }
+                .orEmpty()
+        } else ""
+
+        val thumb = r.optJSONObject("thumbnail")
+            ?.optJSONObject("musicThumbnailRenderer")
+            ?.optJSONObject("thumbnail")
+            ?.optJSONArray("thumbnails")
+            ?.let { arr -> if (arr.length() > 0) arr.optJSONObject(arr.length() - 1)?.optString("url") else null }
+            .orEmpty()
+
+        return YtArtist(
+            browseId = browseId,
+            name = name,
+            thumbnailUrl = upscaleMusicThumb(thumb),
+            subtitle = artistSubtitle(rawSubtitle)
+        )
+    }
+
+    /** "아티스트 • 월간 시청자 536만명" → "월간 시청자 536만명" */
+    private fun artistSubtitle(raw: String): String {
+        val parts = raw.split('•').map { it.trim() }.filter { it.isNotEmpty() }
+        val rest = parts.filterNot { it.equals("아티스트", true) || it.equals("artist", true) }
+        return rest.joinToString(" · ").ifBlank { "아티스트" }
+    }
+
+    // ── YouTube Music 'Up Next'(RDAMVM) 연관 라디오 ─────────────
+
+    /**
+     * v1.0.4 — 유튜브 뮤직이 직접 고른 '연관 라디오' 트랙.
+     *
+     * `music.youtube.com/youtubei/v1/next` 에 `videoId` 와 `playlistId = "RDAMVM" + videoId` 를 보내면
+     * 유튜브 뮤직이 그 곡과 결이 맞는 다음 곡 목록(`playlistPanelVideoRenderer`)을 돌려줍니다.
+     * 검색어 추측보다 결이 훨씬 고르기 때문에(인디·시티팝·칠 R&B 등) 이 목록을 라디오 1순위로 씁니다.
+     *
+     * · 12분 초과·합본은 [TrackFilters] 로 걸러 내고, 시드 곡 자신은 뺍니다.
+     */
+    suspend fun upNextRadio(seedVideoId: String, limit: Int = 30): List<YtTrack> = withContext(Dispatchers.IO) {
+        if (seedVideoId.length != 11) return@withContext emptyList()
+
+        val cached = radioCache[seedVideoId]
+        if (cached != null && System.currentTimeMillis() - cached.first < RADIO_CACHE_MS) {
+            return@withContext cached.second.take(limit)
+        }
+
+        val body = JSONObject().apply {
+            put("context", JSONObject().put("client", JSONObject().apply {
+                put("clientName", "WEB_REMIX")
+                put("clientVersion", WEB_REMIX_VERSION)
+                put("hl", "ko")
+                put("gl", "KR")
+            }))
+            put("videoId", seedVideoId)
+            // RDAMVM = 그 곡에서 시작하는 유튜브 뮤직 자동 라디오
+            put("playlistId", RADIO_PLAYLIST_PREFIX + seedVideoId)
+            put("enablePersistentPlaylistPanel", true)
+        }
+
+        val request = Request.Builder()
+            .url("https://music.youtube.com/youtubei/v1/next?prettyPrint=false")
+            .header("Content-Type", "application/json")
+            .header("User-Agent", WEB_UA)
+            .header("X-YouTube-Client-Name", WEB_REMIX_CLIENT_ID)
+            .header("X-YouTube-Client-Version", WEB_REMIX_VERSION)
+            .header("Origin", "https://music.youtube.com")
+            .header("Referer", "https://music.youtube.com/")
+            .post(body.toString().toRequestBody(JSON))
+            .build()
+
+        val found = runCatching {
+            http.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    Log.w(TAG, "radio HTTP ${response.code} for $seedVideoId")
+                    return@use emptyList()
+                }
+                val text = response.body?.string().orEmpty().trim()
+                if (!text.startsWith("{")) return@use emptyList()
+                parseRadio(JSONObject(text), seedVideoId, limit)
+            }
+        }.getOrElse {
+            Log.w(TAG, "radio failed for $seedVideoId: ${it.message}")
+            emptyList()
+        }
+
+        if (found.isNotEmpty()) {
+            radioCache[seedVideoId] = System.currentTimeMillis() to found
+        }
+        found
+    }
+
+    /** `playlistPanelVideoRenderer` 목록 → 곡. 응답 구조가 바뀌어도 같은 방식으로 견디게 합니다. */
+    internal fun parseRadio(root: JSONObject, seedVideoId: String, limit: Int): List<YtTrack> {
+        val rows = ArrayList<RawTrack>()
+        collectRadioRows(root, rows)
+        return rows.asSequence()
+            .filter { it.videoId != seedVideoId }
+            .mapNotNull { normalize(it) }
             .distinctBy { it.videoId }
             .take(limit)
             .toList()
+    }
+
+    private fun collectRadioRows(node: Any?, out: MutableList<RawTrack>) {
+        when (node) {
+            is JSONObject -> {
+                node.optJSONObject("playlistPanelVideoRenderer")?.let { renderer ->
+                    parseRadioRow(renderer)?.let { out.add(it) }
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val child = node.opt(keys.next())
+                    if (child is JSONObject || child is JSONArray) collectRadioRows(child, out)
+                }
+            }
+            is JSONArray -> for (i in 0 until node.length()) collectRadioRows(node.opt(i), out)
+        }
+    }
+
+    /**
+     * 라디오 한 줄 → 곡.
+     * 제목은 `title`, 가수는 `shortBylineText`(없으면 `longBylineText` 의 첫 항목),
+     * 길이는 `lengthText`, 앨범아트는 `thumbnail.thumbnails` 마지막 칸입니다.
+     */
+    private fun parseRadioRow(r: JSONObject): RawTrack? {
+        val videoId = r.optString("videoId")
+        if (videoId.length != 11) return null
+
+        val title = runsText(r.optJSONObject("title") ?: return null)
+        if (title.isBlank()) return null
+
+        var artist = runsText(r.optJSONObject("shortBylineText")).trim()
+        if (artist.isBlank()) {
+            val long = r.optJSONObject("longBylineText")?.optJSONArray("runs")
+            if (long != null) {
+                for (i in 0 until long.length()) {
+                    val run = long.optJSONObject(i)
+                    val text = run?.optString("text").orEmpty().trim()
+                    if (text.isBlank() || text.contains("•")) continue
+                    // 가수 링크(아티스트 페이지)가 붙은 첫 항목이 가수 이름입니다.
+                    if (run.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint") != null) {
+                        artist = text
+                        break
+                    }
+                }
+            }
+        }
+
+        val durationMs = parseClock(runsText(r.optJSONObject("lengthText")))
+
+        val thumb = r.optJSONObject("thumbnail")
+            ?.optJSONArray("thumbnails")
+            ?.let { arr -> if (arr.length() > 0) arr.optJSONObject(arr.length() - 1)?.optString("url") else null }
+            .orEmpty()
+
+        return RawTrack(
+            videoId = videoId,
+            title = title,
+            artist = artist,
+            durationMs = durationMs,
+            thumbnailUrl = upscaleMusicThumb(thumb)
+        )
     }
 
     // ── 2순위: YouTube Music '곡' 검색 (NewPipe) ─────────────────
@@ -108,22 +388,25 @@ class YouTubeClient(
     private fun searchMusicSongs(query: String, limit: Int): List<YtTrack> {
         if (System.currentTimeMillis() < musicSongsCooldownUntil) return emptyList()
         val found = runCatching { extractor.searchMusicSongs(query, limit) }.getOrElse {
-            // 한 번 막히면 5분 동안은 건너뛰고 일반 검색으로 넘어갑니다.
+            // 한 번 막히면 5분 동안은 건너뛰고 3순위(유튜브 뮤직 전체 검색)로 넘어갑니다.
             Log.w(TAG, "music songs search failed: ${it.message}")
             musicSongsCooldownUntil = System.currentTimeMillis() + MUSIC_COOLDOWN_MS
             null
         } ?: return emptyList()
 
         return found.asSequence()
-            .mapNotNull { normalize(rawOf(it), fromMusic = true) }
+            .mapNotNull { normalize(rawOf(it)) }
             .distinctBy { it.videoId }
             .take(limit)
             .toList()
     }
 
-    // ── 1순위: YouTube Music InnerTube(WEB_REMIX) 직접 검색 ────────
+    // ── 1·3순위: YouTube Music InnerTube(WEB_REMIX) 직접 검색 ────────
 
-    private fun searchMusicRemix(query: String, limit: Int): List<YtTrack> {
+    /**
+     * @param params [MUSIC_SONGS_PARAMS] 면 '곡' 필터, null 이면 유튜브 뮤직 전체 검색입니다.
+     */
+    private fun searchMusicRemix(query: String, limit: Int, params: String?): List<YtTrack> {
         val body = JSONObject().apply {
             put("context", JSONObject().put("client", JSONObject().apply {
                 put("clientName", "WEB_REMIX")
@@ -132,8 +415,8 @@ class YouTubeClient(
                 put("gl", "KR")
             }))
             put("query", query)
-            // YouTube Music '곡' 필터
-            put("params", MUSIC_SONGS_PARAMS)
+            // YouTube Music '곡' 필터 (null 이면 필터 없이 = 유튜브 뮤직 전체 검색)
+            if (params != null) put("params", params)
         }
 
         val request = Request.Builder()
@@ -167,7 +450,7 @@ class YouTubeClient(
         val rows = ArrayList<RawTrack>()
         collectMusicRows(root, rows)
         return rows.asSequence()
-            .mapNotNull { normalize(it, fromMusic = true) }
+            .mapNotNull { normalize(it) }
             .distinctBy { it.videoId }
             .take(limit)
             .toList()
@@ -263,125 +546,21 @@ class YouTubeClient(
         return url.replace(Regex("=w\\d+-h\\d+"), "=w544-h544")
     }
 
-    // ── 3순위: 일반 유튜브 검색 ─────────────────────────────────
-
-    private fun searchGeneral(query: String, limit: Int): List<YtTrack> {
-        val body = JSONObject().apply {
-            put("context", JSONObject().apply {
-                put("client", JSONObject().apply {
-                    put("clientName", "WEB")
-                    put("clientVersion", WEB_VERSION)
-                    put("hl", "ko")
-                    put("gl", "KR")
-                })
-            })
-            put("query", query)
-            // "동영상" 필터
-            put("params", "EgIQAQ%3D%3D")
-        }
-
-        val request = Request.Builder()
-            .url("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
-            .header("Content-Type", "application/json")
-            .header("User-Agent", WEB_UA)
-            .header("X-YouTube-Client-Name", "1")
-            .header("X-YouTube-Client-Version", WEB_VERSION)
-            .header("Origin", "https://www.youtube.com")
-            .header("Referer", "https://www.youtube.com/")
-            .post(body.toString().toRequestBody(JSON))
-            .build()
-
-        return runCatching {
-            http.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    Log.w(TAG, "search HTTP ${response.code} for $query")
-                    return@use emptyList()
-                }
-                val text = response.body?.string().orEmpty()
-                if (text.isBlank()) return@use emptyList()
-                parseGeneral(JSONObject(text), limit)
-            }
-        }.getOrElse {
-            Log.w(TAG, "search failed for $query: ${it.message}")
-            emptyList()
-        }
-    }
-
-    private fun parseGeneral(root: JSONObject, limit: Int): List<YtTrack> {
-        val rows = ArrayList<RawTrack>()
-        collectVideos(root, rows)
-        return rows.asSequence()
-            .mapNotNull { normalize(it, fromMusic = false) }
-            .distinctBy { it.videoId }
-            .take(limit)
-            .toList()
-    }
-
-    private fun collectVideos(node: Any?, out: MutableList<RawTrack>) {
-        when (node) {
-            is JSONObject -> {
-                for (key in VIDEO_RENDERER_KEYS) {
-                    val renderer = node.optJSONObject(key) ?: continue
-                    parseVideoRenderer(renderer)?.let { out.add(it) }
-                }
-                val keys = node.keys()
-                while (keys.hasNext()) {
-                    val child = node.opt(keys.next())
-                    if (child is JSONObject || child is JSONArray) collectVideos(child, out)
-                }
-            }
-            is JSONArray -> {
-                for (i in 0 until node.length()) collectVideos(node.opt(i), out)
-            }
-        }
-    }
-
-    private fun parseVideoRenderer(v: JSONObject): RawTrack? {
-        val id = v.optString("videoId")
-        if (id.length != 11) return null
-
-        val title = v.optJSONObject("title")?.let { runsText(it) }
-            ?: v.optString("headline", "")
-        if (title.isBlank()) return null
-
-        val artist = v.optJSONObject("ownerText")?.let { runsText(it) }
-            ?: v.optJSONObject("longBylineText")?.let { runsText(it) }
-            ?: v.optJSONObject("shortBylineText")?.let { runsText(it) }
-            ?: ""
-
-        val durationMs = parseLength(v.optJSONObject("lengthText")?.optString("simpleText"))
-
-        val thumb = v.optJSONObject("thumbnail")
-            ?.optJSONArray("thumbnails")
-            ?.let { arr -> if (arr.length() > 0) arr.optJSONObject(arr.length() - 1)?.optString("url") else null }
-            ?: ""
-
-        return RawTrack(
-            videoId = id,
-            title = title,
-            artist = artist,
-            durationMs = durationMs,
-            thumbnailUrl = thumb
-        )
-    }
-
     // ── 공통: 다듬기 ───────────────────────────────────────────
 
-    /** 검색 소스의 생짜 값을 앱이 쓰는 [YtTrack] 으로 다듬습니다. */
-    private fun normalize(raw: RawTrack, fromMusic: Boolean): YtTrack? {
+    /**
+     * 검색 소스의 생짜 값을 앱이 쓰는 [YtTrack] 으로 다듬습니다.
+     *
+     * v1.0.4 부터 검색 결과는 모두 유튜브 뮤직(단일 '곡')이므로,
+     * 곡명·가수명은 채널식 이름을 걷어 내기만 하고 제목에서 가수를 나누지 않습니다.
+     */
+    private fun normalize(raw: RawTrack): YtTrack? {
         if (raw.videoId.length != 11) return null
 
-        var title = TrackFilters.cleanTitle(raw.title)
-        var artist = TrackFilters.cleanArtist(raw.artist)
-        if (!fromMusic) {
-            // 일반 검색의 "IU - 밤편지" → 가수 IU, 곡 밤편지
-            TrackFilters.splitArtistFromTitle(raw.title)?.let { (a, t) ->
-                artist = a
-                title = t
-            }
-        }
+        val title = TrackFilters.cleanTitle(raw.title)
+        val artist = TrackFilters.cleanArtist(raw.artist)
         if (title.isBlank()) return null
-        if (!TrackFilters.accept(title, raw.durationMs, fromMusic)) return null
+        if (!TrackFilters.accept(title, raw.durationMs, fromMusic = true)) return null
 
         return YtTrack(
             videoId = raw.videoId,
@@ -400,7 +579,8 @@ class YouTubeClient(
         thumbnailUrl = track.thumbnailUrl
     )
 
-    private fun runsText(obj: JSONObject): String {
+    private fun runsText(obj: JSONObject?): String {
+        if (obj == null) return ""
         obj.optJSONArray("runs")?.let { runs ->
             val sb = StringBuilder()
             for (i in 0 until runs.length()) sb.append(runs.optJSONObject(i)?.optString("text").orEmpty())
@@ -421,9 +601,6 @@ class YouTubeClient(
             ms * 1000
         }.getOrDefault(0L)
     }
-
-    /** "heightText" 처럼 시간이 아닌 글자가 오면 0. */
-    private fun parseLength(text: String?): Long = parseClock(text.orEmpty())
 
     private data class RawTrack(
         val videoId: String,
@@ -730,8 +907,6 @@ class YouTubeClient(
         private const val TAG = "SideB/YouTube"
         private val JSON = "application/json; charset=utf-8".toMediaType()
 
-        const val WEB_VERSION = "2.20260101.00.00"
-
         /** YouTube Music 웹 클라이언트 (music.youtube.com) */
         private const val WEB_REMIX_VERSION = "1.20260101.01.00"
         private const val WEB_REMIX_CLIENT_ID = "67"
@@ -739,8 +914,17 @@ class YouTubeClient(
         /** YouTube Music 검색 '곡(songs)' 필터 파라미터 */
         private const val MUSIC_SONGS_PARAMS = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
 
+        /** YouTube Music 검색 '아티스트(Artists)' 필터 파라미터 — 취향 온보딩 프로필 검색 */
+        private const val MUSIC_ARTISTS_PARAMS = "EgWKAQIgAWoKEAMQBBAJEAoQBQ%3D%3D"
+
         /** 곡 검색이 실패한 뒤 이만큼은 1순위를 건너뜁니다. */
         private const val MUSIC_COOLDOWN_MS = 5 * 60_000L
+
+        /** 라디오(RDAMVM) 플레이리스트 접두사 */
+        private const val RADIO_PLAYLIST_PREFIX = "RDAMVM"
+
+        /** 같은 시드의 라디오 목록을 다시 받기까지 */
+        private const val RADIO_CACHE_MS = 10 * 60_000L
 
         private const val WEB_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
@@ -785,10 +969,6 @@ class YouTubeClient(
                 userAgent = ANDROID_UA,
                 extra = mapOf("androidSdkVersion" to 34, "osName" to "Android", "osVersion" to "14")
             )
-        )
-
-        private val VIDEO_RENDERER_KEYS = listOf(
-            "videoRenderer", "compactVideoRenderer", "videoWithContextRenderer", "gridVideoRenderer"
         )
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()

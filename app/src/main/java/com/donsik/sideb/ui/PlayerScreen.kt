@@ -39,6 +39,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.donsik.sideb.data.GeminiUsage
@@ -194,6 +195,28 @@ fun PlayerScreenContent(
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth()
         )
+
+        // v1.0.4 — 지금 이 곡이 왜 큐에 들어왔는지(추천 이유)를 곡 아래에 조용한 배지로 보입니다.
+        if (now.why.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                NeonBox(color = Palette.Amber.copy(alpha = 0.85f), fill = Palette.Amber.copy(alpha = 0.08f), corner = 6.dp) {
+                    Row(
+                        Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("♫", style = pixelStyle(11, Palette.Amber))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = now.why,
+                            style = pixelStyle(10, Palette.Amber),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
 
         Spacer(Modifier.height(8.dp))
         GeminiMeters(usage, hasKey = hasKey)

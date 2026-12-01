@@ -10,8 +10,9 @@ package com.donsik.sideb.net
  * 이 파일은 그 두 가지를 문자열 규칙만으로 고칩니다.
  *  · [cleanArtist]  — "아이유 - Topic", "IUVEVO" 같은 채널식 이름을 가수 이름으로
  *  · [cleanTitle]   — "밤편지 (Official Video)" 같은 태그 제거
- *  · [splitArtistFromTitle] — "IU - 밤편지" 처럼 제목에 가수가 적힌 일반 검색 결과 분리
+ *  · [splitArtistFromTitle] — "IU - 밤편지" 처럼 제목에 가수가 적힌 제목 분리
  *  · [accept]       — 길이(12분 초과)·제목 키워드로 합본(플레이리스트·모음·메들리) 제외
+ *  · [isLegacyGeneralVideo] — v1.0.4 이전 기록에 남은 일반 유튜브(유튜버) 영상 판정
  *
  * 안드로이드 의존이 없어 JVM 단위 테스트로 그대로 검증합니다.
  */
@@ -46,6 +47,16 @@ object TrackFilters {
     )
 
     private val EMPTY_BRACKETS = Regex("[\\[\\(（]\\s*[\\]\\)）]")
+
+    /** 제목 맨 앞에 붙은 대괄호 태그("[굿 윌 헌팅] ", "[가사] "). */
+    private val LEADING_TAG = Regex("^\\s*[\\[\\(（][^\\]\\)）]{1,40}[\\]\\)）]\\s*")
+
+    /** 일반 유튜브(유튜버) 영상 제목에만 붙는 표시 — v1.0.4 기록 정리 판정용. */
+    private val LEGACY_TITLE_MARKS = listOf(
+        "[가사", "(가사", "가사 해석", "가사해석", "한글 가사", "가사/", "가사,", "[lyrics", "(lyrics",
+        "[mv", "(mv", "[m/v", "(m/v", "official video", "official mv", "official music video",
+        "official audio", "music video", "뮤직비디오", "뮤직 비디오", "1시간", "full album"
+    )
 
     /** "IU - 밤편지" 처럼 제목 앞에 가수가 적힌 형태. */
     private val HYPHEN_SPLIT = Regex("^(.{1,40}?)\\s[-–—]\\s(.+)$")
@@ -135,6 +146,38 @@ object TrackFilters {
         if (t.isEmpty()) return false
         if (COMPILATION_PATTERNS.any { it.containsMatchIn(t) }) return true
         return MIX_WORD.containsMatchIn(t) && MIX_CONTEXT.containsMatchIn(t)
+    }
+
+    /**
+     * v1.0.4 이전 기록에 남은 **일반 유튜브(유튜버 채널) 영상**의 흔적인지.
+     *
+     * v1.0.4 첫 실행에서 이 판정에 걸린 기록만 유튜브 뮤직 정식 곡으로 다시 맞춥니다.
+     *  · 썸네일이 일반 유튜브 플레이어 썸네일(i.ytimg.com / img.youtube.com)이면 16:9 영상
+     *    (유튜브 뮤직 앨범아트는 yt3/lh3.googleusercontent.com 의 정사각형입니다)
+     *  · 가사·뮤직비디오·모음 표시가 붙은 제목
+     *  · 가수 칸이 비었거나 'YouTube' 인 기록
+     */
+    fun isLegacyGeneralVideo(title: String, artist: String, thumbnailUrl: String): Boolean {
+        val thumb = thumbnailUrl.lowercase()
+        if (thumb.contains("i.ytimg.com") || thumb.contains("img.youtube.com")) return true
+        val t = title.lowercase()
+        if (LEGACY_TITLE_MARKS.any { t.contains(it) }) return true
+        if (isCompilationTitle(title)) return true
+        val a = artist.trim()
+        return a.isEmpty() || a.equals("youtube", true)
+    }
+
+    /**
+     * 유튜버 영상 제목 앞에 붙은 대괄호 태그를 걷어 냅니다.
+     * "[굿 윌 헌팅] Oasis - Live Forever" → "Oasis - Live Forever"
+     */
+    fun stripLeadingTags(title: String): String {
+        var s = title.trim()
+        while (true) {
+            val m = LEADING_TAG.find(s) ?: break
+            s = s.removeRange(m.range).trim()
+        }
+        return s
     }
 
     /**

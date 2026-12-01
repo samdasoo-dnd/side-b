@@ -1,7 +1,9 @@
 package com.donsik.sideb.rec
 
+import com.donsik.sideb.data.ArtistTaste
 import com.donsik.sideb.data.MusicRepository
 import com.donsik.sideb.data.SettingsStore
+import com.donsik.sideb.data.TasteScoring
 import com.donsik.sideb.data.TrackEntity
 import com.donsik.sideb.net.AppleMusicFeed
 import com.donsik.sideb.net.GeminiClient
@@ -35,6 +37,10 @@ class Recommender(
     private val searchFn: suspend (String, Int) -> List<YouTubeClient.YtTrack> = { query, limit ->
         youtube.search(query, limit)
     },
+    /** v1.0.4 — 유튜브 뮤직 연관 라디오(RDAMVM). 테스트에서는 가짜 목록을 끼웁니다. */
+    private val radioFn: suspend (String, Int) -> List<YouTubeClient.YtTrack> = { videoId, limit ->
+        youtube.upNextRadio(videoId, limit)
+    },
     private val askFn: suspend (String, Int) -> GeminiClient.Reply = { prompt, maxTokens ->
         gemini.generate(prompt = prompt, json = true, maxOutputTokens = maxTokens, temperature = 1.0)
     }
@@ -46,8 +52,25 @@ class Recommender(
     private val _lastWhy = MutableStateFlow<String?>(null)
     val lastWhy: StateFlow<String?> = _lastWhy
 
+    /** 가수별 취향 점수 캐시 — 짧게만 들고 있어 방금 넘긴 곡도 다음 라디오에 반영됩니다. */
+    @Volatile
+    private var tasteCache: Pair<Long, Map<String, ArtistTaste>>? = null
+
+    private suspend fun taste(): Map<String, ArtistTaste> {
+        val now = System.currentTimeMillis()
+        tasteCache?.let { (at, value) -> if (now - at < TASTE_TTL_MS) return value }
+        val loaded = runCatching { repo.artistTaste() }.getOrDefault(emptyMap())
+        tasteCache = now to loaded
+        return loaded
+    }
+
     fun refreshMode() {
         _mode.value = initialMode()
+    }
+
+    /** 스킵·완청이 기록되면 다음 라디오부터 바로 반영되도록 취향 캐시를 버립니다. */
+    fun invalidateTaste() {
+        tasteCache = null
     }
 
     private fun initialMode(): RecMode =
@@ -67,13 +90,14 @@ class Recommender(
     /** 재생 화면의 '오늘의 추천' — 최근 들은 음악 + 좋아하는 가수 기반 큐 */
     suspend fun dailyMix(count: Int = 12): List<Pick> {
         val seed = seedTracks()
+        val taste = taste()
         val picks = if (useAi()) {
-            aiPicks(seed, count, "사용자의 최근 재생 취향과 좋아하는 가수에 맞는, 아직 듣지 않은 곡")
+            aiPicks(seed, count, "사용자의 최근 재생 취향과 좋아하는 가수에 맞는, 아직 듣지 않은 곡", taste)
         } else {
             emptyList()
         }
         if (picks.isNotEmpty()) return picks
-        val stats = statsPicks(seed, count)
+        val stats = statsPicks(seed, count, taste)
         if (stats.isNotEmpty()) return stats
         return chartPicks(count)
     }
@@ -81,14 +105,15 @@ class Recommender(
     /** 이번 주 취향 신곡 — 취향 기반으로 '새로 나왔거나 아직 안 들어본' 곡 */
     suspend fun tasteMix(count: Int = 10): List<Pick> {
         val seed = seedTracks()
+        val taste = taste()
         val picks = if (useAi()) {
-            aiPicks(seed, count, "최근 취향과 비슷하지만 아직 듣지 않은 신곡·숨은 곡")
+            aiPicks(seed, count, "최근 취향과 비슷하지만 아직 듣지 않은 신곡·숨은 곡", taste)
         } else {
             emptyList()
         }
         if (picks.isNotEmpty()) return picks
 
-        val artists = topArtists(seed, 3)
+        val artists = topArtists(seed, 3, taste)
         val out = LinkedHashMap<String, Pick>()
         for (artist in artists) {
             for (result in find("$artist 신곡", 4)) {
@@ -106,7 +131,8 @@ class Recommender(
         val queries = ArrayList(mood.queries)
         if (useAi()) {
             val reply = askFn(
-                "유튜브에서 검색할 음악 검색어 3개를 추천해줘. 무드: ${mood.label}. " +
+                "유튜브 뮤직에서 검색할 음악 검색어 3개를 추천해줘. 무드: ${mood.label}. " +
+                    "유튜브 뮤직 정식 음원 기준이라 유튜버·커버 채널 이름은 넣지 마. " +
                     "반드시 JSON 배열만: [{\"query\":\"검색어\"}]",
                 200
             )
@@ -137,12 +163,15 @@ class Recommender(
     }
 
     /**
-     * 지금 곡 바로 뒤에 이어 붙일 다음 곡.
+     * 지금 곡 바로 뒤에 이어 붙일 다음 곡 (v1.0.4).
      *
-     * 검색에서 1곡만 눌러 재생했을 때의 자동 큐(count = 8)와
-     * 큐 끝에 닿았을 때의 무한 라디오(count = 5)가 함께 씁니다.
-     * AI DJ 가 켜져 있고 키가 살아 있으면 지금 곡 분위기에 맞는 다음 곡을 AI 가 고르고,
-     * 한도 초과·키 없음이면 같은 아티스트·취향 가수·연관 검색으로 폴백합니다.
+     * 1순위 — **유튜브 뮤직 연관 라디오**(RDAMVM): 유튜브 뮤직이 그 곡에 대해 직접 고른 20~30곡.
+     *   검색어 추측이 아니라서 HYBS - Rockstar 뒤에 뉴진스 Hype Boy 같은 튀는 곡 대신
+     *   같은 결의 인디·시티팝·칠 R&B 가 이어집니다. 스킵이 잦은 가수는 걸러 내고,
+     *   완청·좋아요가 많은 가수는 앞으로 당깁니다.
+     *   ✨ AI DJ 가 켜져 있고 키가 살아 있으면 이 후보 목록에서만 고르게 해 이유(why)까지 붙입니다.
+     *   AI 한도 초과·오류면 같은 후보를 순위대로 그대로 쓴다 — AI 없이도 라디오 품질은 유지됩니다.
+     * 2순위 — 라디오가 비었을 때만 기존 통계·검색 폴백(같은 아티스트 → 취향 가수 → 인기곡).
      */
     suspend fun nextUpFor(
         seedTrack: TrackEntity?,
@@ -154,6 +183,28 @@ class Recommender(
         blocked.addAll(excludeIds.filter { it.isNotBlank() })
         seedTrack?.videoId?.takeIf { it.isNotBlank() }?.let { blocked.add(it) }
 
+        val seedArtist = seedTrack?.artist.orEmpty().trim().removeSuffix(" - Topic")
+        val taste = taste()
+
+        // ── 1순위: 유튜브 뮤직 연관 라디오 ──
+        if (seedTrack != null && seedTrack.videoId.isNotBlank()) {
+            val radio = runCatching { radioFn(seedTrack.videoId, RADIO_POOL) }
+                .getOrDefault(emptyList())
+                .filter { it.videoId !in blocked }
+            if (radio.isNotEmpty()) {
+                val candidates = filterByTaste(radio, taste)
+                if (candidates.isNotEmpty()) {
+                    if (useAi()) {
+                        val fromAi = aiPickFromRadio(seedTrack, candidates, count, taste)
+                        if (fromAi.isNotEmpty()) return fromAi
+                    }
+                    val ranked = rankRadio(candidates, count, seedArtist, taste)
+                    if (ranked.isNotEmpty()) return ranked
+                }
+            }
+        }
+
+        // ── 2순위: 라디오가 비었을 때의 통계·검색 폴백 ──
         val out = LinkedHashMap<String, Pick>()
 
         if (seedTrack != null && useAi()) {
@@ -161,20 +212,18 @@ class Recommender(
             if (out.size >= count) return out.values.toList()
         }
 
-        // 📊 통계·연관 폴백 — 같은 아티스트 → 취향 가수 → 현재 곡과 비슷한 곡
-        val artist = seedTrack?.artist.orEmpty().trim().removeSuffix(" - Topic")
         val queries = LinkedHashSet<String>()
         if (seedTrack != null) {
-            if (artist.isNotBlank()) {
-                queries.add("$artist 대표곡")
-                queries.add("$artist 인기곡")
+            if (seedArtist.isNotBlank()) {
+                queries.add("$seedArtist 대표곡")
+                queries.add("$seedArtist 인기곡")
             }
             if (seedTrack.title.isNotBlank()) queries.add("${seedTrack.title} 비슷한 노래")
         }
         for (fav in settings.favoriteArtists.value.take(4)) queries.add("$fav 인기곡")
 
         val why = when {
-            artist.isNotBlank() -> "$artist 결"
+            seedArtist.isNotBlank() -> "$seedArtist 결"
             seedTrack != null -> "지금 곡과 비슷한 결"
             else -> "취향 가수"
         }
@@ -183,6 +232,7 @@ class Recommender(
             for (track in find(query, 6)) {
                 if (out.size >= count) break
                 if (track.videoId in blocked) continue
+                if (TasteScoring.avoid(taste[TasteScoring.key(track.artist)])) continue
                 out.putIfAbsent(track.videoId, Pick(track, why))
             }
         }
@@ -196,8 +246,8 @@ class Recommender(
         }
 
         if (out.isNotEmpty()) {
-            _lastWhy.value = if (artist.isNotBlank()) {
-                "통계 추천 · $artist 이어 듣기"
+            _lastWhy.value = if (seedArtist.isNotBlank()) {
+                "통계 추천 · $seedArtist 이어 듣기"
             } else {
                 "통계 추천 · 취향 가수 이어 듣기"
             }
@@ -205,13 +255,135 @@ class Recommender(
         return out.values.toList()
     }
 
+    // ────────────────────────── 라디오 후보 다루기 ──────────────────────────
+
+    /** 스킵을 계속 넘긴 가수의 곡은 후보에서 빼냅니다. */
+    internal fun filterByTaste(
+        candidates: List<YouTubeClient.YtTrack>,
+        taste: Map<String, ArtistTaste>
+    ): List<YouTubeClient.YtTrack> =
+        candidates.filter { !TasteScoring.avoid(taste[TasteScoring.key(it.artist)]) }
+
+    /**
+     * 라디오 순위 그대로 쓰되, 완청·좋아요가 많은 가수는 앞으로(최대 3슬롯), 스킵이 많은 가수는 뒤로.
+     * 점수가 같은 곡끼리는 유튜브 뮤직이 준 순서를 그대로 지킵니다.
+     */
+    internal fun rankRadio(
+        candidates: List<YouTubeClient.YtTrack>,
+        count: Int,
+        seedArtist: String,
+        taste: Map<String, ArtistTaste>
+    ): List<Pick> {
+        if (candidates.isEmpty() || count <= 0) return emptyList()
+        val favorites = settings.favoriteArtists.value
+
+        val scored = ArrayList<Pair<YouTubeClient.YtTrack, Int>>()
+        candidates.forEachIndexed { index, track ->
+            val t = taste[TasteScoring.key(track.artist)]
+            if (TasteScoring.avoid(t)) return@forEachIndexed
+            val boost = TasteScoring.boost(t)
+            scored.add(track to (index - boost * RADIO_BOOST_STEP))
+        }
+
+        val ranked = scored
+            .sortedBy { it.second }
+            .take(count)
+            .map { (track, _) -> Pick(track, radioWhy(track, seedArtist, favorites)) }
+
+        if (ranked.isNotEmpty()) {
+            _lastWhy.value = when {
+                seedArtist.isNotBlank() -> "유튜브 뮤직 라디오 · $seedArtist 결"
+                else -> "유튜브 뮤직 라디오"
+            }
+        }
+        return ranked
+    }
+
+    /** 재생 화면에 그대로 띄우는 한 줄 이유. */
+    internal fun radioWhy(track: YouTubeClient.YtTrack, seedArtist: String, favorites: List<String>): String {
+        val artist = track.artist.trim()
+        return when {
+            favorites.any { it.equals(artist, true) } -> "$artist · 취향 가수"
+            seedArtist.isNotBlank() -> "${seedArtist}와 결이 맞는 다음 곡"
+            artist.isNotBlank() -> "$artist 연관 라디오"
+            else -> "유튜브 뮤직 연관 라디오"
+        }
+    }
+
+    /**
+     * ✨ AI DJ — 백지에서 찍지 않고, 라디오 후보 목록에서만 고르게 합니다.
+     * 후보 번호(n)로만 답하게 해서 없는 곡을 지어내지 못하게 하고, 스킵이 잦은 가수는 프롬프트에서도 빼라고 일러 둡니다.
+     */
+    private suspend fun aiPickFromRadio(
+        seed: TrackEntity,
+        candidates: List<YouTubeClient.YtTrack>,
+        count: Int,
+        taste: Map<String, ArtistTaste>
+    ): List<Pick> {
+        if (!useAi() || candidates.isEmpty()) return emptyList()
+        val pool = candidates.take(AI_RADIO_POOL)
+        val list = pool.mapIndexed { i, t -> "${i + 1}. ${t.title} — ${t.artist}" }.joinToString("\n")
+        val prompt = buildString {
+            appendLine("너는 라디오 DJ야. 지금 곡과, 유튜브 뮤직이 그 곡에 대해 고른 연관 라디오 후보가 있어.")
+            appendLine("지금 곡: ${seed.title} — ${seed.artist}")
+            appendLine(favoritesLine())
+            appendLine(skipLine(taste))
+            appendLine()
+            appendLine("후보:")
+            appendLine(list)
+            appendLine()
+            appendLine("요청: 위 후보 중에서 지금 곡의 분위기·장르에 이어지고 사용자 취향에 맞는 곡을 ${count}곡 이내로, 들을 순서대로 골라.")
+            appendLine("반드시 아래 형식의 JSON 배열만 출력해(설명 금지):")
+            appendLine("[{\"n\":1,\"why\":\"한 줄 이유(한국어 14자 이내)\"}]")
+            appendLine("규칙: 후보 목록의 번호(n)만 써. 목록에 없는 곡은 절대 만들지 마.")
+            appendLine("규칙: 스킵이 잦은 아티스트는 빼고, 취향 가수나 끝까지 들은 가수가 있으면 앞에 둬.")
+            appendLine("규칙: why 는 왜 이 곡이 어울리는지 짧게(예: '잔잔한 인디 R&B 결').")
+        }
+        val reply = askFn(prompt, 700)
+        if (!reply.ok) {
+            if (reply.rateLimited || !settings.hasGeminiKey() || !settings.aiDjEnabled.value) {
+                _mode.value = RecMode.STATS
+            }
+            return emptyList()
+        }
+        val arr = GeminiClient.extractJsonArray(reply.text.orEmpty()) ?: return emptyList()
+        _mode.value = RecMode.AI
+
+        val out = LinkedHashMap<String, Pick>()
+        for (i in 0 until arr.length()) {
+            if (out.size >= count) break
+            val item = arr.optJSONObject(i) ?: continue
+            val track = pool.getOrNull(item.optInt("n", -1) - 1) ?: continue
+            val why = item.optString("why").take(24)
+            out.putIfAbsent(track.videoId, Pick(track, why.ifBlank { radioWhy(track, seed.artist, emptyList()) }))
+        }
+        if (out.isNotEmpty()) _lastWhy.value = "AI DJ · ${seed.artist} 결에서 골랐어요"
+        return out.values.toList()
+    }
+
+    /** 프롬프트에 넘길 '스킵이 잦은 가수' 한 줄. */
+    private fun skipLine(taste: Map<String, ArtistTaste>): String {
+        val avoided = taste.values.filter { it.avoid }.map { it.artist }.distinct().take(6)
+        val loved = taste.values.filter { it.completes >= 2 || it.likes >= 1 }
+            .sortedByDescending { it.score }.map { it.artist }.distinct().take(6)
+        return buildString {
+            append("스킵이 잦은 가수(빼기): ")
+            appendLine(if (avoided.isEmpty()) "(없음)" else avoided.joinToString(", "))
+            append("끝까지 자주 듣는 가수(앞에 두기): ")
+            append(if (loved.isEmpty()) "(없음)" else loved.joinToString(", "))
+        }
+    }
+
     /** 비슷한 아티스트 찾기 */
     suspend fun similarArtists(count: Int = 5): Pair<String?, List<String>> {
-        val artist = topArtists(seedTracks(), 1).firstOrNull() ?: return null to emptyList()
+        val seed = seedTracks()
+        val taste = taste()
+        val artist = topArtists(seed, 1, taste).firstOrNull() ?: return null to emptyList()
 
         if (useAi()) {
             val reply = askFn(
                 "$artist 와(과) 비슷한 아티스트 $count 명을 알려줘. " +
+                    "유튜버·커버 채널·팬 채널이 아닌 실제 활동 가수만 고르고, " +
                     "반드시 JSON 배열만: [{\"artist\":\"이름\"}]",
                 300
             )
@@ -253,23 +425,34 @@ class Recommender(
     }
 
     /**
-     * 시드 아티스트 목록.
+     * 시드 아티스트 목록 (v1.0.4 — 스킵·완청 반영).
      *
      * 재생 기록이 적을수록 좋아하는 가수를 앞세워, 기록이 거의 없는 첫 사용자도
      * dailyMix·tasteMix·similarArtists·statsPicks 가 취향 가수로 돌아가게 합니다.
+     * 같은 결 안에서도 '끝까지 들은' 가수는 위로, '계속 넘긴' 가수는 아래로(거의 다 넘겼으면 제외) 갑니다.
      */
     internal fun artistsForSeeds(
         seed: List<TrackEntity>,
         favorites: List<String>,
-        count: Int
+        count: Int,
+        taste: Map<String, ArtistTaste> = emptyMap()
     ): List<String> {
-        val played = seed.groupingBy { it.artist.trim().removeSuffix(" - Topic") }
-            .eachCount()
-            .entries
-            .filter { it.key.isNotBlank() }
+        val weights = LinkedHashMap<String, Int>()
+        for (t in seed) {
+            val name = t.artist.trim().removeSuffix(" - Topic").trim()
+            if (name.isBlank() || name.equals("YouTube", true)) continue
+            if (TasteScoring.avoid(taste[TasteScoring.key(name)])) continue
+            // 재생 1회 = 1, 끝까지 들은 곡 = +2, 30초 안에 넘긴 곡 = -2
+            weights[name] = (weights[name] ?: 0) + 1 + t.completeCount * 2 - t.skipCount * 2
+        }
+        val played = weights.entries
+            .filter { it.value > 0 }
             .sortedByDescending { it.value }
             .map { it.key }
-        val favs = favorites.map { it.trim() }.filter { it.isNotBlank() }
+            .ifEmpty { weights.keys.toList() }
+
+        val favs = favorites.map { it.trim() }
+            .filter { it.isNotBlank() && !TasteScoring.avoid(taste[TasteScoring.key(it)]) }
 
         val merged = LinkedHashSet<String>()
         if (seed.size < THIN_HISTORY) {
@@ -282,8 +465,11 @@ class Recommender(
         return merged.take(count)
     }
 
-    private fun topArtists(seed: List<TrackEntity>, count: Int): List<String> =
-        artistsForSeeds(seed, settings.favoriteArtists.value, count)
+    private fun topArtists(
+        seed: List<TrackEntity>,
+        count: Int,
+        taste: Map<String, ArtistTaste> = emptyMap()
+    ): List<String> = artistsForSeeds(seed, settings.favoriteArtists.value, count, taste)
 
     private fun favoritesLine(): String {
         val favorites = settings.favoriteArtists.value
@@ -291,23 +477,30 @@ class Recommender(
             "사용자가 좋아하는 가수: ${favorites.joinToString(", ")}"
     }
 
-    private suspend fun aiPicks(seed: List<TrackEntity>, count: Int, purpose: String): List<Pick> {
+    private suspend fun aiPicks(
+        seed: List<TrackEntity>,
+        count: Int,
+        purpose: String,
+        taste: Map<String, ArtistTaste> = emptyMap()
+    ): List<Pick> {
         if (!useAi()) return emptyList()
-        val taste = if (seed.isEmpty()) {
+        val historyText = if (seed.isEmpty()) {
             "아직 재생 기록이 거의 없음"
         } else {
             seed.take(18).joinToString("\n") { "- ${it.title} — ${it.artist}" }
         }
         val prompt = buildString {
             appendLine("너는 음악 큐레이터야. 아래는 사용자가 최근 들은 곡이야.")
-            appendLine(taste)
+            appendLine(historyText)
             appendLine(favoritesLine())
             appendLine()
             appendLine("요청: $purpose 를 ${count}곡 이내로 추천.")
             appendLine("반드시 아래 형식의 JSON 배열만 출력해(설명 금지):")
             appendLine("[{\"query\":\"유튜브 검색어\",\"title\":\"곡명\",\"artist\":\"아티스트\",\"why\":\"한 줄 이유(한국어 14자 이내)\"}]")
-            appendLine("규칙: 이미 들은 곡 제외, 검색어는 '곡명 + 아티스트'처럼 유튜브에서 바로 결과가 나올 만큼 구체적으로.")
+            appendLine("규칙: 이미 들은 곡 제외, 검색어는 '곡명 + 아티스트'처럼 유튜브 뮤직에서 바로 결과가 나올 만큼 구체적으로.")
             appendLine("규칙: 좋아하는 가수나 그와 결이 비슷한 아티스트의 곡을 우선 포함해.")
+            appendLine("규칙: 이 앱은 유튜브 뮤직 정식 음원으로만 재생해. 유튜버·커버 채널·팬 채널·가사 영상 이름(예: '웅키', '○○ 커버')을 아티스트로 쓰지 말고 실제 원곡 가수 이름과 공식 곡명만 써.")
+            appendLine("규칙: query 에도 유튜버 채널명이나 커버·모음 영상 제목을 넣지 마. 공식 발매된 곡만 추천해.")
         }
         val reply = askFn(prompt, 1400)
         if (!reply.ok) {
@@ -340,7 +533,7 @@ class Recommender(
             out.putIfAbsent(best.videoId, Pick(best, why))
         }
         if (out.isNotEmpty()) {
-            _lastWhy.value = "AI DJ · ${if (seed.isEmpty()) topArtists(seed, 1).firstOrNull() ?: "첫 큐레이션" else topArtists(seed, 1).firstOrNull() ?: "취향"} 기반"
+            _lastWhy.value = "AI DJ · ${topArtists(seed, 1, taste).firstOrNull() ?: "취향"} 기반"
         }
         return out.values.toList()
     }
@@ -357,6 +550,7 @@ class Recommender(
             appendLine("반드시 아래 형식의 JSON 배열만 출력해(설명 금지):")
             appendLine("[{\"query\":\"유튜브 검색어\",\"title\":\"곡명\",\"artist\":\"아티스트\",\"why\":\"한 줄 이유(한국어 14자 이내)\"}]")
             appendLine("규칙: 지금 곡과 이미 큐에 있는 곡은 넣지 말 것. 검색어는 '곡명 + 아티스트'로 구체적으로.")
+            appendLine("규칙: 유튜브 뮤직 정식 음원 기준이야. 유튜버·커버 채널·가사 영상이 아니라 실제 원곡 가수와 공식 곡명만 써.")
         }
         val reply = askFn(prompt, 1400)
         if (!reply.ok) {
@@ -390,8 +584,12 @@ class Recommender(
         return out.values.toList()
     }
 
-    private suspend fun statsPicks(seed: List<TrackEntity>, count: Int): List<Pick> {
-        val artists = topArtists(seed, 4)
+    private suspend fun statsPicks(
+        seed: List<TrackEntity>,
+        count: Int,
+        taste: Map<String, ArtistTaste> = emptyMap()
+    ): List<Pick> {
+        val artists = topArtists(seed, 4, taste)
         if (artists.isEmpty()) return emptyList()
         _lastWhy.value = "통계 추천 · ${artists.first()} 중심"
 
@@ -433,6 +631,18 @@ class Recommender(
     companion object {
         /** 재생 기록이 이보다 적으면 좋아하는 가수를 시드 앞에 둡니다. */
         internal const val THIN_HISTORY = 5
+
+        /** 유튜브 뮤직 라디오(RDAMVM)에서 받아 두는 후보 수 */
+        internal const val RADIO_POOL = 30
+
+        /** AI 에게 보여 주는 후보 수(프롬프트 길이 제한) */
+        internal const val AI_RADIO_POOL = 25
+
+        /** 취향 보정 한 칸이 라디오 순위 몇 칸에 해당하는지 */
+        internal const val RADIO_BOOST_STEP = 3
+
+        /** 취향 점수 캐시 유효 시간 */
+        private const val TASTE_TTL_MS = 30_000L
     }
 }
 

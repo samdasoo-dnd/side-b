@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,7 +36,12 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.donsik.sideb.net.YouTubeClient
+import kotlinx.coroutines.delay
 
 /**
  * 취향 온보딩 — 좋아하는 가수를 고르는 화면.
@@ -48,16 +54,35 @@ import androidx.compose.ui.unit.dp
 fun ArtistOnboardingOverlay(
     initial: List<String> = emptyList(),
     afterKey: Boolean = false,
+    /** 유튜브 뮤직 아티스트 검색 결과(프로필 카드) */
+    searchResults: List<YouTubeClient.YtArtist> = emptyList(),
+    searching: Boolean = false,
+    searchError: String? = null,
+    onSearch: (String) -> Unit = {},
     onSave: (List<String>) -> Unit = {},
     onDismiss: () -> Unit = {}
 ) {
     var selected by remember(initial) { mutableStateOf(initial.toList()) }
     var input by remember { mutableStateOf("") }
 
+    // 입력을 잠깐 멈추면 자동으로 유튜브 뮤직 아티스트 검색(디바운스 400ms).
+    LaunchedEffect(input) {
+        val q = input.trim()
+        if (q.length < 1) {
+            onSearch("")
+            return@LaunchedEffect
+        }
+        delay(400)
+        onSearch(q)
+    }
+
     ArtistPickerContent(
         selected = selected,
         input = input,
         afterKey = afterKey,
+        searchResults = searchResults,
+        searching = searching,
+        searchError = searchError,
         onToggle = { name ->
             selected = if (selected.any { it.equals(name, true) }) {
                 selected.filterNot { it.equals(name, true) }
@@ -71,7 +96,10 @@ fun ArtistOnboardingOverlay(
             if (name.isNotEmpty() && selected.none { it.equals(name, true) }) {
                 selected = selected + name
             }
-            if (name.isNotEmpty()) input = ""
+            if (name.isNotEmpty()) {
+                input = ""
+                onSearch("")
+            }
         },
         onStart = { onSave(selected) },
         onLater = onDismiss
@@ -84,6 +112,9 @@ fun ArtistPickerContent(
     selected: List<String>,
     input: String = "",
     afterKey: Boolean = false,
+    searchResults: List<YouTubeClient.YtArtist> = emptyList(),
+    searching: Boolean = false,
+    searchError: String? = null,
     onToggle: (String) -> Unit = {},
     onInputChange: (String) -> Unit = {},
     onAdd: () -> Unit = {},
@@ -162,7 +193,12 @@ fun ArtistPickerContent(
             }
 
             Spacer(Modifier.height(14.dp))
-            Text("직접 입력", style = pixelStyle(13, Palette.Purple))
+            Text("가수 검색", style = pixelStyle(13, Palette.Purple))
+            Spacer(Modifier.height(2.dp))
+            Text(
+                "유튜브 뮤직에서 실제 가수 프로필(사진·공식 이름)을 찾아 고를 수 있어요",
+                style = pixelStyle(10, Palette.TextFaint)
+            )
             Spacer(Modifier.height(7.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 PixelPanel(Modifier.weight(1f), fill = Palette.Bg, border = Palette.Border) {
@@ -195,6 +231,41 @@ fun ArtistPickerContent(
                         Spacer(Modifier.width(5.dp))
                         Text("추가", style = pixelStyle(12, Palette.Purple))
                     }
+                }
+            }
+
+            // ── 유튜브 뮤직 아티스트 프로필 결과 ──
+            if (input.isNotBlank()) {
+                Spacer(Modifier.height(10.dp))
+                when {
+                    searching -> Text("가수를 찾는 중…", style = pixelStyle(11, Palette.TextFaint))
+                    searchResults.isNotEmpty() -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            for (artist in searchResults) {
+                                val on = selected.any { it.equals(artist.name, true) }
+                                ArtistProfileRow(
+                                    artist = artist,
+                                    selected = on,
+                                    onClick = { onToggle(artist.name) }
+                                )
+                            }
+                        }
+                    }
+                    searchError != null -> {
+                        Text(
+                            "가수 검색이 막혔어요 · $searchError",
+                            style = pixelStyle(10, Palette.Pink)
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "위 '추가'로 이름을 그대로 넣을 수 있어요.",
+                            style = pixelStyle(10, Palette.TextFaint)
+                        )
+                    }
+                    else -> Text(
+                        "검색 결과가 없어요. '추가'로 이름을 그대로 넣을 수 있어요.",
+                        style = pixelStyle(10, Palette.TextFaint)
+                    )
                 }
             }
 
@@ -238,6 +309,70 @@ fun ArtistPickerContent(
                 style = pixelStyle(10, Palette.TextFaint)
             )
             Spacer(Modifier.height(28.dp))
+        }
+    }
+}
+
+/**
+ * 유튜브 뮤직 아티스트 프로필 한 줄 — 원형 사진 + 공식 가수 이름(+월간 시청자 같은 짧은 라벨).
+ * 탭하면 취향 가수로 바로 담깁니다.
+ */
+@Composable
+private fun ArtistProfileRow(
+    artist: YouTubeClient.YtArtist,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val accent = if (selected) Palette.Cyan else Palette.Border
+    PixelPanel(
+        modifier = Modifier.fillMaxWidth().clickable { onClick() },
+        fill = if (selected) Palette.Cyan.copy(alpha = 0.08f) else Palette.Panel,
+        border = accent,
+        corner = 8.dp
+    ) {
+        Row(
+            Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Palette.BgDeep)
+                    .border(1.5.dp, if (selected) Palette.Cyan else Palette.BorderDim, RoundedCornerShape(20.dp))
+            ) {
+                if (artist.thumbnailUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = artist.thumbnailUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    artist.name,
+                    style = pixelStyle(14, if (selected) Palette.Cyan else Palette.Text),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (artist.subtitle.isNotBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        artist.subtitle,
+                        style = pixelStyle(10, Palette.TextFaint),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                if (selected) "✓" else "+",
+                style = pixelStyle(16, if (selected) Palette.Cyan else Palette.Purple)
+            )
         }
     }
 }

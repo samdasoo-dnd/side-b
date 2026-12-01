@@ -1,6 +1,7 @@
 package com.donsik.sideb
 
 import android.app.Application
+import com.donsik.sideb.data.LibraryCleaner
 import com.donsik.sideb.data.MusicRepository
 import com.donsik.sideb.data.SettingsStore
 import com.donsik.sideb.data.SideBDatabase
@@ -28,6 +29,8 @@ class SideBApp : Application() {
         private set
     lateinit var home: HomeRepository
         private set
+    lateinit var libraryCleaner: LibraryCleaner
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -40,6 +43,7 @@ class SideBApp : Application() {
         apple = AppleMusicFeed()
         recommender = Recommender(youtube, gemini, repo, settings, apple)
         home = HomeRepository(repo, recommender, apple, youtube)
+        libraryCleaner = LibraryCleaner(repo) { query, limit -> youtube.search(query, limit) }
     }
 
     companion object {

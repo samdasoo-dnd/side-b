@@ -75,7 +75,7 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
             Spacer(Modifier.width(10.dp))
             Column {
                 Text("설정", style = pixelStyle(20, Palette.Text))
-                Text("Side B 1.0.3 · 무료 구성", style = pixelStyle(11, Palette.TextFaint))
+                Text("Side B 1.0.4 · 무료 구성", style = pixelStyle(11, Palette.TextFaint))
             }
         }
 

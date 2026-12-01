@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.donsik.sideb.SideBApp
 import com.donsik.sideb.data.GeminiUsage
+import com.donsik.sideb.data.LibraryCleaner
 import com.donsik.sideb.data.PlaylistWithCount
 import com.donsik.sideb.data.TrackEntity
 import com.donsik.sideb.net.GeminiClient
@@ -93,6 +94,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var artistOnboardingAfterKey by mutableStateOf(false)
         private set
 
+    // ── 온보딩 '가수 검색' (유튜브 뮤직 아티스트 프로필) ──
+    var artistResults by mutableStateOf<List<YouTubeClient.YtArtist>>(emptyList())
+        private set
+    var artistSearching by mutableStateOf(false)
+        private set
+    var artistSearchError by mutableStateOf<String?>(null)
+        private set
+    private var artistSearchJob: Job? = null
+
     // ── 홈 섹션 ──
     var dailyUi by mutableStateOf(SectionUi())
         private set
@@ -111,6 +121,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var moodUi by mutableStateOf(SectionUi())
         private set
     var homeRefreshing by mutableStateOf(false)
+        private set
+
+    /** v1.0.4 첫 실행 정리(기존 유튜버 영상 기록 → 유튜브 뮤직 정식 곡) 진행 중. */
+    var musicMigrating by mutableStateOf(false)
         private set
 
     // ── 검색 ──
@@ -163,12 +177,58 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         hub.connect()
+        // v1.0.4 — 스킵/완청 신호를 취향 기록으로 남깁니다(30초 미만 = 스킵, 70% 이상 = 완청).
+        hub.onSkip = { videoId ->
+            viewModelScope.launch {
+                runCatching { repo.recordSkip(videoId) }
+                recommender.invalidateTaste()
+            }
+        }
+        hub.onComplete = { videoId ->
+            viewModelScope.launch {
+                runCatching { repo.recordComplete(videoId) }
+                recommender.invalidateTaste()
+            }
+        }
         if (settings.needsArtistOnboarding()) showArtistOnboarding = true
-        refreshHome()
         watchRadioTail()
         viewModelScope.launch {
             PlaybackErrorBus.failure.collect { failure ->
                 if (failure != null) showToast("재생 실패 · ${failure.reason}")
+            }
+        }
+        // v1.0.4 — 첫 실행에서만 기존 일반 유튜브 기록을 정리한 뒤 홈을 새로 그립니다.
+        // (정리 전 기록으로 홈을 그리면 옛 유튜버 이름이 한 번 더 보입니다)
+        if (settings.needsYtMusicMigration()) migrateThenRefresh() else refreshHome()
+    }
+
+    /**
+     * v1.0.4 첫 실행 — DB 의 일반 유튜브 기록을 유튜브 뮤직 정식 곡으로 다시 맞춥니다.
+     * 검색이 막혀 판단하지 못한 곡이 있으면 완료 표시를 미루고 다음 실행에서 이어서 합니다.
+     */
+    private fun migrateThenRefresh() {
+        musicMigrating = true
+        viewModelScope.launch {
+            val result = runCatching { graph.libraryCleaner.run() }
+                .getOrElse { LibraryCleaner.Result(unknown = 1) }
+            runCatching { repo.clearCache() }
+            if (!result.aborted) {
+                settings.markYtMusicMigrated()
+            }
+            musicMigrating = false
+            // 옛 추천(유튜버 기준)을 한 화면도 보여 주지 않도록 무조건 강제 새로고침합니다.
+            refreshHome(force = true)
+            if (result.changed) {
+                val what = buildString {
+                    if (result.refreshed > 0) append("${result.refreshed}곡을 유튜브 뮤직 정식 곡으로 맞추고")
+                    if (result.removed > 0) {
+                        if (isNotEmpty()) append(" ")
+                        append("${result.removed}곡을 기록에서 정리했어요")
+                    } else {
+                        append(" 정리했어요")
+                    }
+                }
+                showToast("음악 기록 정리 · $what")
             }
         }
     }
@@ -186,7 +246,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val tracks = picks.map { it.track.toEntity() }
             runCatching { repo.rememberTracks(tracks) }
-            hub.playQueue(tracks, startIndex)
+            hub.playQueue(tracks, startIndex, picks.map { it.why })
             tab = SideBTab.DECK
         }
     }
@@ -220,7 +280,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (session != playSession || autoQueueSeed != entity.videoId) return@launch
             val next = picks.map { it.track.toEntity() }
             runCatching { repo.rememberTracks(next) }
-            hub.addToQueue(next)
+            hub.addToQueue(next, picks.map { it.why })
             showToast("다음 곡 ${next.size}개를 이어 붙였어요")
         }
     }
@@ -480,6 +540,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ────────────────────────── 취향 온보딩 ──────────────────────────
 
+    /**
+     * v1.0.4 — 온보딩 '가수 검색': 유튜브 뮤직에서 실제 아티스트 프로필(사진 + 공식 이름)을 찾습니다.
+     * 빈 문자열을 넣으면 결과를 지웁니다.
+     */
+    fun searchArtistProfiles(query: String) {
+        artistSearchJob?.cancel()
+        val q = query.trim()
+        if (q.isEmpty()) {
+            artistResults = emptyList()
+            artistSearching = false
+            artistSearchError = null
+            return
+        }
+        artistSearching = true
+        artistSearchError = null
+        artistSearchJob = viewModelScope.launch {
+            val found = runCatching { youtube.searchArtists(q, 8) }
+            if (found.isSuccess) {
+                artistResults = found.getOrDefault(emptyList())
+                artistSearchError = null
+            } else {
+                artistResults = emptyList()
+                artistSearchError = found.exceptionOrNull()?.message ?: "네트워크 오류"
+            }
+            artistSearching = false
+        }
+    }
+
     /** 설정 화면에서 언제든 다시 고르기. */
     fun openArtistEditor() {
         artistOnboardingAfterKey = false
@@ -488,6 +576,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 고른 가수를 저장하고 홈 추천을 즉시 다시 돌립니다. */
     fun saveFavoriteArtists(artists: List<String>) {
+        artistResults = emptyList()
         settings.setFavoriteArtists(artists)
         settings.setArtistOnboardingDone(true)
         showArtistOnboarding = false
@@ -558,7 +647,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (latest.queueSize != queueBefore) return@launch
             val next = picks.map { it.track.toEntity() }
             runCatching { repo.rememberTracks(next) }
-            hub.addToQueue(next)
+            hub.addToQueue(next, picks.map { it.why })
         }
     }
 

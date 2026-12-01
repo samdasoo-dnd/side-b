@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 // ────────────────────────────── 엔티티 ──────────────────────────────
@@ -24,7 +26,11 @@ data class TrackEntity(
     val thumbnailUrl: String = "",
     val playCount: Int = 0,
     val lastPlayedAt: Long = 0L,
-    val addedAt: Long = 0L
+    val addedAt: Long = 0L,
+    /** 재생 시작 후 30초 안에 넘긴 횟수 (v1.0.4) */
+    val skipCount: Int = 0,
+    /** 곡 길이의 70% 이상을 들은 횟수 (v1.0.4) */
+    val completeCount: Int = 0
 )
 
 @Entity(tableName = "likes")
@@ -95,6 +101,18 @@ interface MusicDao {
 
     @Query("SELECT * FROM tracks WHERE playCount > 0 ORDER BY playCount DESC, lastPlayedAt DESC LIMIT :limit")
     suspend fun topTracks(limit: Int): List<TrackEntity>
+
+    /** v1.0.4 — 30초 안에 넘긴 횟수 */
+    @Query("UPDATE tracks SET skipCount = skipCount + 1 WHERE videoId = :videoId")
+    suspend fun bumpSkip(videoId: String)
+
+    /** v1.0.4 — 곡 길이의 70% 이상 들은 횟수 */
+    @Query("UPDATE tracks SET completeCount = completeCount + 1 WHERE videoId = :videoId")
+    suspend fun bumpComplete(videoId: String)
+
+    /** v1.0.4 — 취향 계산용(재생·스킵·완청 기록이 있는 곡만) */
+    @Query("SELECT * FROM tracks WHERE playCount > 0 OR skipCount > 0 OR completeCount > 0")
+    suspend fun tasteRows(): List<TrackEntity>
 
     @Query("UPDATE tracks SET playCount = playCount + 1, lastPlayedAt = :at WHERE videoId = :videoId")
     suspend fun bumpPlay(videoId: String, at: Long)
@@ -187,6 +205,21 @@ interface MusicDao {
     @Query("SELECT COUNT(*) FROM history")
     suspend fun historyCount(): Int
 
+    /** v1.0.4 기록 정리 — 이 곡의 재생 기록을 지워 '이어 듣기'·추천 시드에서 뻐니다. */
+    @Query("DELETE FROM history WHERE videoId = :videoId")
+    suspend fun deleteHistory(videoId: String)
+
+    /** v1.0.4 기록 정리 — 유튜버 영상 한 줄을 지웁니다(좋아요·플레이리스트에 없을 때만). */
+    @Query("DELETE FROM tracks WHERE videoId = :videoId")
+    suspend fun deleteTrack(videoId: String)
+
+    /** 이 곡이 어느 플레이리스트에든 담겨 있는지. */
+    @Query("SELECT COUNT(*) FROM playlist_tracks WHERE videoId = :videoId")
+    suspend fun playlistUses(videoId: String): Int
+
+    @Query("DELETE FROM cache")
+    suspend fun clearCache()
+
     // ── 캐시 ──
     @Query("SELECT * FROM cache WHERE key = :key")
     suspend fun cache(key: String): CacheEntity?
@@ -206,15 +239,30 @@ interface MusicDao {
         HistoryEntity::class,
         CacheEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class SideBDatabase : RoomDatabase() {
     abstract fun dao(): MusicDao
 
     companion object {
+        /**
+         * v1.0.3(스키마 1) → v1.0.4(스키마 2).
+         *
+         * 스킵·완청 카운터 두 칸만 더합니다.
+         * `fallbackToDestructiveMigration` 에 맡기면 좋아요·플레이리스트·취향 가수가
+         * 날아가므로 반드시 ALTER TABLE 로 제자리에서 올립니다.
+         */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN skipCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN completeCount INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun build(context: Context): SideBDatabase =
             Room.databaseBuilder(context, SideBDatabase::class.java, "sideb.db")
+                .addMigrations(MIGRATION_1_2)
                 .fallbackToDestructiveMigration()
                 .build()
     }
@@ -270,6 +318,25 @@ class MusicRepository(private val dao: MusicDao) {
         dao.insertHistory(HistoryEntity(videoId = videoId, playedAt = now))
     }
 
+    /** v1.0.4 — 30초 안에 넘겼습니다(취향 감점 신호). */
+    suspend fun recordSkip(videoId: String) {
+        if (videoId.isBlank()) return
+        dao.bumpSkip(videoId)
+    }
+
+    /** v1.0.4 — 끝까지 들었습니다(취향 가점 신호). */
+    suspend fun recordComplete(videoId: String) {
+        if (videoId.isBlank()) return
+        dao.bumpComplete(videoId)
+    }
+
+    /** v1.0.4 — 가수별 재생·스킵·완청 기록. */
+    suspend fun artistTaste(): Map<String, ArtistTaste> {
+        val rows = dao.tasteRows()
+        val likedIds = dao.likedTracksNow(200).map { it.videoId }.toSet()
+        return TasteScoring.fromTracks(rows, likedIds)
+    }
+
     suspend fun topTracks(limit: Int = 12): List<TrackEntity> = dao.topTracks(limit)
     suspend fun likedTracksNow(limit: Int = 40): List<TrackEntity> = dao.likedTracksNow(limit)
 
@@ -308,4 +375,20 @@ class MusicRepository(private val dao: MusicDao) {
         dao.putCache(CacheEntity(key, value, System.currentTimeMillis()))
 
     suspend fun getCache(key: String): CacheEntity? = dao.cache(key)
+
+    /** v1.0.4 — 홈·오토 추천 캐시를 모두 버려 새 추천으로 바로 버꿉니다. */
+    suspend fun clearCache() = dao.clearCache()
+
+    /** v1.0.4 — 이 곡의 재생 기록만 지워 '이어 듣기'·추천 시드에서 뻐니다(좋아요는 그대로). */
+    suspend fun forgetFromRecent(videoId: String) = dao.deleteHistory(videoId)
+
+    /** v1.0.4 — 이 곡이 어떤 플레이리스트에든 담겨 있는지. */
+    suspend fun isInAnyPlaylist(videoId: String): Boolean = dao.playlistUses(videoId) > 0
+
+    /** v1.0.4 — 정리된 곡이 어떤 플레이리스트에도 없을 때만 곡 자체를 지웁니다. */
+    suspend fun forgetTrack(videoId: String) {
+        if (dao.playlistUses(videoId) > 0) return
+        if (dao.isLikedNow(videoId)) return
+        dao.deleteTrack(videoId)
+    }
 }

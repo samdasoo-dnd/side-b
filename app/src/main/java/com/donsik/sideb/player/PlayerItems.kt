@@ -1,6 +1,7 @@
 package com.donsik.sideb.player
 
 import android.net.Uri
+import android.os.Bundle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import com.donsik.sideb.data.TrackEntity
@@ -12,7 +13,10 @@ import com.donsik.sideb.data.TrackEntity
 const val TRACK_PREFIX = "track:"
 const val SIDEB_SCHEME = "sideb"
 
-fun TrackEntity.toMediaItem(): MediaItem = MediaItem.Builder()
+/** v1.0.4 — '왜 이 곡이 나왔는지' 한 줄 이유를 큐 항목에 실어 나르는 키. */
+const val EXTRA_WHY = "sideb.why"
+
+fun TrackEntity.toMediaItem(why: String = ""): MediaItem = MediaItem.Builder()
     .setMediaId("$TRACK_PREFIX$videoId")
     .setUri("$SIDEB_SCHEME://yt/$videoId")
     .setMediaMetadata(
@@ -21,6 +25,7 @@ fun TrackEntity.toMediaItem(): MediaItem = MediaItem.Builder()
             .setArtist(artist)
             .apply {
                 if (thumbnailUrl.isNotBlank()) setArtworkUri(Uri.parse(thumbnailUrl))
+                if (why.isNotBlank()) setExtras(Bundle().apply { putString(EXTRA_WHY, why) })
             }
             .setIsBrowsable(false)
             .setIsPlayable(true)
@@ -57,7 +62,8 @@ fun MediaItem.toTrackEntity(): Trio {
         videoId = videoIdOrNull().orEmpty(),
         title = md.title?.toString().orEmpty(),
         artist = md.artist?.toString().orEmpty(),
-        artwork = md.artworkUri?.toString().orEmpty()
+        artwork = md.artworkUri?.toString().orEmpty(),
+        why = md.extras?.getString(EXTRA_WHY).orEmpty()
     )
 }
 
@@ -65,5 +71,6 @@ data class Trio(
     val videoId: String,
     val title: String,
     val artist: String,
-    val artwork: String
+    val artwork: String,
+    val why: String = ""
 )
