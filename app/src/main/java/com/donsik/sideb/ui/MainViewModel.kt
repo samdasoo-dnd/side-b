@@ -63,6 +63,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var autoQueueJob: Job? = null
     private var autoQueueSeed: String? = null
 
+    /** 재생 명령 세대 — 새 곡을 틀 때마다 올려, 늦게 도착한 추천이 엉뚱한 큐에 붙지 않게 합니다. */
+    private var playSession = 0
+
     /** 큐 끝에 닿았을 때 다음 곡을 받아 오는 무한 라디오 작업. */
     private var radioJob: Job? = null
     private var radioSeed: String? = null
@@ -202,11 +205,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun playSearchResult(track: YouTubeClient.YtTrack) {
         val entity = track.toEntity()
         cancelAutoQueue()
-        viewModelScope.launch {
-            runCatching { repo.rememberTracks(listOf(entity)) }
-            hub.playNow(entity)
-            tab = SideBTab.DECK
-        }
+        val session = playSession
+        // 지연 없이 바로 재생을 시작하고, 다음 곡은 백그라운드에서 받아 붙입니다.
+        hub.playNow(entity)
+        tab = SideBTab.DECK
+        viewModelScope.launch { runCatching { repo.rememberTracks(listOf(entity)) } }
         autoQueueSeed = entity.videoId
         autoQueueJob = viewModelScope.launch {
             val picks = runCatching {
@@ -214,8 +217,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }.getOrDefault(emptyList())
             if (picks.isEmpty()) return@launch
             // 그사이 사용자가 다른 곡을 새로 틀었으면 엉뚱한 곡을 섞지 않습니다.
-            if (autoQueueSeed != entity.videoId) return@launch
-            if (hub.now.value.videoId != entity.videoId) return@launch
+            if (session != playSession || autoQueueSeed != entity.videoId) return@launch
             val next = picks.map { it.track.toEntity() }
             runCatching { repo.rememberTracks(next) }
             hub.addToQueue(next)
@@ -228,6 +230,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         autoQueueJob?.cancel()
         autoQueueJob = null
         autoQueueSeed = null
+        playSession += 1
     }
 
     fun addSearchResultToQueue(track: YouTubeClient.YtTrack) {
@@ -541,6 +544,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
         val queueBefore = state.queueSize
         val exclude = hub.queue.value.map { it.videoId }.toSet()
+        val session = playSession
         radioSeed = seedId
         radioJob = viewModelScope.launch {
             val picks = runCatching {
@@ -548,6 +552,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }.getOrDefault(emptyList())
             if (picks.isEmpty()) return@launch
             // 그사이 곡이나 큐가 바뀌었으면 붙이지 않습니다.
+            if (session != playSession) return@launch
             val latest = hub.now.value
             if (latest.videoId != seedId) return@launch
             if (latest.queueSize != queueBefore) return@launch
