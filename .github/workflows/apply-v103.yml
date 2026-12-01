@@ -13,7 +13,7 @@ jobs:
           set -e
           base64 -d v103_src.b64 > /tmp/src.tgz
           tar -xzf /tmp/src.tgz -C .
-          rm -f v103_src.b64 .github/workflows/apply-v103.yml
+          rm -f v103_src.b64
           git config user.name samdasoo-dnd
           git config user.email dsc.8908@gmail.com
           git add -A
